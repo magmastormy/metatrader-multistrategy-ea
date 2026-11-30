@@ -119,17 +119,17 @@ def purged_time_split_indices(
 
 
 def fit_fold_feature_scaler(X: np.ndarray, fit_idx: np.ndarray) -> StandardScaler:
-    if X.ndim < 2 or len(fit_idx) == 0:
-        raise ValueError("fold scaler requires non-empty training features")
+    if X.ndim != 3 or len(fit_idx) == 0:
+        raise ValueError("fold scaler requires non-empty sample, timestep, and feature dimensions")
     scaler = StandardScaler()
-    scaler.fit(X[fit_idx].reshape(len(fit_idx), -1))
+    scaler.fit(X[fit_idx].reshape(-1, X.shape[-1]))
     return scaler
 
 
 def transform_fold_features(X: np.ndarray, scaler: StandardScaler) -> np.ndarray:
-    if X.ndim < 2:
-        raise ValueError("fold features must include sample and feature dimensions")
-    transformed = scaler.transform(X.reshape(len(X), -1))
+    if X.ndim != 3:
+        raise ValueError("fold features must include sample, timestep, and feature dimensions")
+    transformed = scaler.transform(X.reshape(-1, X.shape[-1]))
     return transformed.reshape(X.shape).astype(np.float32)
 
 
@@ -140,6 +140,27 @@ def psr(sharpe_ratios: np.ndarray, sr_ref: float = 0.0) -> float:
     sig = sharpe_ratios.std(ddof=1) + 1e-9
     z = (mu - sr_ref) / sig * np.sqrt(len(sharpe_ratios))
     return float(norm.cdf(z))
+
+
+def run_onnx_rows(session, input_name: str, X: np.ndarray, chunk: int = 4096) -> np.ndarray:
+    """Score ``X`` honouring the graph's declared batch dimension.
+
+    Deployment graphs are exported with the EA's fixed ``[1, seq, feat]``
+    contract, so a fixed batch dimension is fed one row at a time; graphs with
+    a symbolic batch dimension are fed in chunks.
+    """
+    if len(X) == 0:
+        raise ValueError("CPCV fold has no test rows to score")
+    shape = getattr(session.get_inputs()[0], "shape", None)
+    batch_dim = shape[0] if shape else None
+    step = batch_dim if isinstance(batch_dim, int) and batch_dim > 0 else chunk
+    if step != 1 and isinstance(batch_dim, int) and len(X) % step:
+        raise ValueError(f"ONNX batch dimension {batch_dim} does not divide {len(X)} test rows")
+    outputs = [
+        session.run(None, {input_name: np.ascontiguousarray(X[start:start + step])})[0]
+        for start in range(0, len(X), step)
+    ]
+    return np.concatenate(outputs, axis=0)
 
 
 def run_cpcv(
@@ -178,7 +199,7 @@ def run_cpcv(
         X_test = X[test_idx].astype(np.float32)
         if fold_scaler is not None:
             X_test = transform_fold_features(X_test, fold_scaler)
-        logits = session.run(None, {input_name: X_test})[0]
+        logits = run_onnx_rows(session, input_name, X_test)
         preds = logits.argmax(axis=1) - 1
         returns = preds * bar_returns[test_idx]
         sr = returns.mean() / (returns.std() + 1e-9) * np.sqrt(annualization)

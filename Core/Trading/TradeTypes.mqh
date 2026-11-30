@@ -13,6 +13,7 @@
 struct STradeExecutionReceipt
 {
     bool accepted;
+    bool submissionUncertain;
     bool partialFill;
     uint retcode;
     uint requestId;
@@ -34,6 +35,7 @@ struct STradeExecutionReceipt
     STradeExecutionReceipt()
     {
         accepted = false;
+        submissionUncertain = false;
         partialFill = false;
         retcode = 0;
         requestId = 0;
@@ -52,6 +54,12 @@ struct STradeExecutionReceipt
         symbol = "";
         note = "";
     }
+};
+
+enum ENUM_ASYNC_EXECUTION_SOURCE
+{
+    ASYNC_EXEC_ASYNC = 0,
+    ASYNC_EXEC_SYNC = 1
 };
 
 // Async trade request tracking
@@ -94,16 +102,133 @@ struct SAsyncTradeRequest
 
     double filledVolume;    // Sum of deal volumes seen for this order
     double filledValue;     // Sum of deal price*volume, for the average fill price
+    ENUM_ASYNC_EXECUTION_SOURCE executionSource;
+    string reservationOwnerTag;
+    bool durableOwnership;
 
     SAsyncTradeRequest() : riskReservedPct(0.0), journalState(ASYNC_JOURNAL_PREPARED),
                            ticket(0), orderType(ORDER_TYPE_BUY), lot(0), price(0),
                            sl(0), tp(0), magic(0), submitTime(0), timeoutMs(DEFAULT_ASYNC_TIMEOUT_MS),
                            confirmed(false), expired(false), retryCount(0), persisted(false), persistedTime(0),
-                           filledVolume(0), filledValue(0)
+                           filledVolume(0), filledValue(0), executionSource(ASYNC_EXEC_ASYNC),
+                           reservationOwnerTag(""), durableOwnership(false)
     {
         requestId = "";
     }
 };
+
+string NormalizeBrokerComment(const string comment)
+{
+    const int maxCommentLength = 31;
+    return (StringLen(comment) > maxCommentLength)
+           ? StringSubstr(comment, 0, maxCommentLength)
+           : comment;
+}
+
+// The broker comment is the crash-safe lineage because it survives a lost order ticket.
+string BuildAsyncBrokerLineage(const string stableKey)
+{
+    if(stableKey == "")
+        return "";
+
+    uint first = 5381;
+    uint second = 52711;
+    int length = StringLen(stableKey);
+    for(int i = 0; i < length; i++)
+    {
+        uint character = (uint)StringGetCharacter(stableKey, i);
+        first = ((first << 5) + first) + character;
+        second = ((second << 7) + second) + character + first;
+    }
+    return StringFormat("AT:%08X%08X", first, second);
+}
+
+// Anonymous submissions cannot be reconciled by ticket. Match only a unique broker order
+// with the same immutable request attributes; ambiguity keeps risk reserved.
+ulong FindUniqueAsyncOrderTicket(const SAsyncTradeRequest &request,
+                                 const ulong &excludedTickets[],
+                                 const int anonymousIntentCount)
+{
+    if(anonymousIntentCount > 1 || request.symbol == "" || request.magic == 0 ||
+       !(request.lot > 0.0) || request.comment == "")
+        return 0;
+
+    datetime historyFrom = (request.submitTime > 1) ? request.submitTime - 1 : 0;
+    if(!HistorySelect(historyFrom, TimeCurrent() + 60))
+        return 0;
+
+    double point = SymbolInfoDouble(request.symbol, SYMBOL_POINT);
+    double priceTolerance = (point > 0.0 && MathIsValidNumber(point)) ? point * 1e-6 : 1e-15;
+    ulong candidate = 0;
+    int candidateCount = 0;
+    int historyCount = HistoryOrdersTotal();
+
+    for(int i = 0; i < historyCount; i++)
+    {
+        ulong ticket = HistoryOrderGetTicket(i);
+        if(ticket == 0 || HistoryOrderGetString(ticket, ORDER_SYMBOL) != request.symbol ||
+           (ulong)HistoryOrderGetInteger(ticket, ORDER_MAGIC) != request.magic ||
+           (ENUM_ORDER_TYPE)HistoryOrderGetInteger(ticket, ORDER_TYPE) != request.orderType ||
+           HistoryOrderGetString(ticket, ORDER_COMMENT) != request.comment ||
+           MathAbs(HistoryOrderGetDouble(ticket, ORDER_VOLUME_INITIAL) - request.lot) > 1e-8 ||
+           MathAbs(HistoryOrderGetDouble(ticket, ORDER_SL) - request.sl) > priceTolerance ||
+           MathAbs(HistoryOrderGetDouble(ticket, ORDER_TP) - request.tp) > priceTolerance ||
+           (datetime)HistoryOrderGetInteger(ticket, ORDER_TIME_SETUP) < historyFrom)
+            continue;
+
+        bool excluded = false;
+        for(int j = 0; j < ArraySize(excludedTickets); j++)
+        {
+            if(excludedTickets[j] == ticket)
+            {
+                excluded = true;
+                break;
+            }
+        }
+        if(excluded)
+            continue;
+
+        candidate = ticket;
+        candidateCount++;
+        if(candidateCount > 1)
+            return 0;
+    }
+
+    int liveCount = OrdersTotal();
+    for(int i = 0; i < liveCount; i++)
+    {
+        ulong ticket = OrderGetTicket(i);
+        if(ticket == 0 || HistoryOrderSelect(ticket) ||
+           OrderGetString(ORDER_SYMBOL) != request.symbol ||
+           (ulong)OrderGetInteger(ORDER_MAGIC) != request.magic ||
+           (ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE) != request.orderType ||
+           OrderGetString(ORDER_COMMENT) != request.comment ||
+           MathAbs(OrderGetDouble(ORDER_VOLUME_INITIAL) - request.lot) > 1e-8 ||
+           MathAbs(OrderGetDouble(ORDER_SL) - request.sl) > priceTolerance ||
+           MathAbs(OrderGetDouble(ORDER_TP) - request.tp) > priceTolerance ||
+           (datetime)OrderGetInteger(ORDER_TIME_SETUP) < historyFrom)
+            continue;
+
+        bool excluded = false;
+        for(int j = 0; j < ArraySize(excludedTickets); j++)
+        {
+            if(excludedTickets[j] == ticket)
+            {
+                excluded = true;
+                break;
+            }
+        }
+        if(excluded)
+            continue;
+
+        candidate = ticket;
+        candidateCount++;
+        if(candidateCount > 1)
+            return 0;
+    }
+
+    return (candidateCount == 1) ? candidate : 0;
+}
 
 // Smart order routing parameters
 struct SSmartOrderParams

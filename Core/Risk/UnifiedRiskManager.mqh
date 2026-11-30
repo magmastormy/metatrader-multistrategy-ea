@@ -203,7 +203,11 @@ public:
     virtual bool ReserveVirtualPosition(const string ownerTag,
                                         const STradeValidationRequest &request,
                                         const double riskPercent);
+    virtual bool RestoreVirtualPosition(const string ownerTag,
+                                        const STradeValidationRequest &request,
+                                        const double riskPercent);
     virtual void ReleaseVirtualPosition(const string ownerTag);
+    virtual bool MarkVirtualPositionDurable(const string ownerTag);
     virtual void UpdateVirtualPositionRisk(const string ownerTag, const double lotSize, const double riskPercent);
 
     // Register accepted risk usage only after successful execution.
@@ -575,7 +579,9 @@ double CUnifiedRiskManager::GetEffectiveRiskPerTrade(const string symbol) const
     for(int i = 0; i < m_riskOverrideCount; i++)
     {
         if(m_riskOverrides[i].symbol == symbol && m_riskOverrides[i].hasOverrides && m_riskOverrides[i].riskPerTradePercent > 0.0)
-            return MathMin(m_riskOverrides[i].riskPerTradePercent, m_config.maxRiskPerTradePercent);
+            return MathMin(m_riskOverrides[i].riskPerTradePercent,
+                           MathMin(m_config.maxRiskPerTradePercent,
+                                   m_adaptiveTuner.GetActiveRiskPerTradePercent()));
     }
     // Falls back to the ACTIVE risk per trade, already reduced by conservative mode.
     return m_adaptiveTuner.GetActiveRiskPerTradePercent();
@@ -971,6 +977,37 @@ bool CUnifiedRiskManager::ReserveVirtualPosition(const string ownerTag,
                     request.strategyCluster);
     }
     return reserved;
+}
+
+bool CUnifiedRiskManager::RestoreVirtualPosition(const string ownerTag,
+                                                  const STradeValidationRequest &request,
+                                                  const double riskPercent)
+{
+    if(!m_initialized)
+        return false;
+
+    bool restored = m_virtualPositionBook.Reserve(ownerTag,
+                                                  request.symbol,
+                                                  request.orderType,
+                                                  request.strategyCluster,
+                                                  request.clusterCode,
+                                                  request.lotSize,
+                                                  riskPercent, 0);
+    if(restored)
+    {
+        PrintFormat("[RISK-VIRTUAL] restore | owner=%s | symbol=%s | lot=%.2f | risk=%.2f | cluster=%s",
+                    ownerTag,
+                    request.symbol,
+                    request.lotSize,
+                    riskPercent,
+                    request.strategyCluster);
+    }
+    return restored;
+}
+
+bool CUnifiedRiskManager::MarkVirtualPositionDurable(const string ownerTag)
+{
+    return m_initialized && m_virtualPositionBook.MarkDurable(ownerTag);
 }
 
 void CUnifiedRiskManager::ReleaseVirtualPosition(const string ownerTag)
@@ -1700,39 +1737,36 @@ double CUnifiedRiskManager::ApplyPnlRiskAdjustment(const string symbol, const do
 
 double CUnifiedRiskManager::CalculateTradeRisk(const string symbolParam, double lotSize, double stopLossPips) const
 {
-    if(symbolParam == "" || stopLossPips <= 0 || lotSize <= 0) {
-        return 0.0;
-    }
+    if(symbolParam == "" || !MathIsValidNumber(stopLossPips) || stopLossPips <= 0.0 ||
+       !MathIsValidNumber(lotSize) || lotSize <= 0.0)
+        return -1.0;
 
     double point = SymbolInfoDouble(symbolParam, SYMBOL_POINT);
-    if(point <= 0) {
-        return 0.0;
-    }
+    if(!MathIsValidNumber(point) || point <= 0.0)
+        return -1.0;
 
-    double dist = stopLossPips * point;  // price distance of the stop
+    double dist = stopLossPips * point;
+    if(!MathIsValidNumber(dist) || dist <= 0.0)
+        return -1.0;
 
-    // Authoritative risk = the broker's own P/L for closing at the stop; the tickValue/tickSize/point chain below UNDERSTATES some symbols (e.g. Volatility 75), which would let oversized trades through the re-gate.
     double ask = SymbolInfoDouble(symbolParam, SYMBOL_ASK);
     double bid = SymbolInfoDouble(symbolParam, SYMBOL_BID);
-    double risk = 0.0;
-    double p = 0.0;
-    // BUY stopped at ask-dist, SELL stopped at bid+dist; risk is the loss magnitude.
-    if(OrderCalcProfit(ORDER_TYPE_BUY, symbolParam, lotSize, ask, ask - dist, p) && p < 0.0)
-        risk = -p;
-    if(OrderCalcProfit(ORDER_TYPE_SELL, symbolParam, lotSize, bid, bid + dist, p) && p < 0.0)
-        risk = MathMax(risk, -p);
-
-    if(risk > 0.0)
-        return risk;
-
-    // Fallback manual math when OrderCalcProfit fails. Missing tick data means we cannot size risk �?refuse.
-    double tickValue = SymbolInfoDouble(symbolParam, SYMBOL_TRADE_TICK_VALUE);
-    double tickSize  = SymbolInfoDouble(symbolParam, SYMBOL_TRADE_TICK_SIZE);
-    if(tickValue <= 0 || tickSize <= 0)
+    if(!MathIsValidNumber(ask) || !MathIsValidNumber(bid) ||
+       ask <= 0.0 || bid <= 0.0 || ask < bid || ask <= dist)
         return -1.0;
-    double stopLossPrice = dist;
-    double riskPerLot = (stopLossPrice / tickSize) * tickValue;
-    return lotSize * riskPerLot;
+
+    double buyProfit = 0.0;
+    double sellProfit = 0.0;
+    bool buyMeasured = OrderCalcProfit(ORDER_TYPE_BUY, symbolParam, lotSize,
+                                       ask, ask - dist, buyProfit);
+    bool sellMeasured = OrderCalcProfit(ORDER_TYPE_SELL, symbolParam, lotSize,
+                                        bid, bid + dist, sellProfit);
+    if(!buyMeasured || !sellMeasured ||
+       !MathIsValidNumber(buyProfit) || !MathIsValidNumber(sellProfit) ||
+       buyProfit >= 0.0 || sellProfit >= 0.0)
+        return -1.0;
+
+    return MathMax(-buyProfit, -sellProfit);
 }
 
 double CUnifiedRiskManager::CalculateCorrelationRisk(const string symbolParam)

@@ -430,6 +430,10 @@ public:
 
     double GetRecentWinRate() const { return m_recentWinRate; }
     double GetRecentAvgConfidence() const { return m_recentAvgConfidence; }
+    int GetEarlyStoppingPatience() const { return m_earlyStoppingPatience; }
+    int GetTrainCooldown() const { return m_trainCooldown; }
+    int GetSamplesSinceLastTrain() const { return m_samplesSinceLastTrain; }
+    int GetRecentOutcomeCount() const { return m_recentTotal; }
 
     bool ShouldStopEarly() const
     {

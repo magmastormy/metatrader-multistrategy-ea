@@ -98,6 +98,7 @@ public:
     void   UpsertPredictionPositionMap(const ulong positionId, const string predictionId);
     string GetPredictionIdForPosition(const ulong positionId);
     void   RemovePredictionPositionMap(const ulong positionId);
+    void   RemovePositionState(const ulong positionId);
 
     void   UpsertIntentPositionMap(const ulong positionId, const string intentId);
     string GetIntentIdForPosition(const ulong positionId);
@@ -296,6 +297,12 @@ void CTradeAttributionManager::RemovePredictionPositionMap(const ulong positionI
 {
     if(m_positionManager == NULL) return;
     m_positionManager.RemovePredictionPositionMap(positionId);
+}
+
+void CTradeAttributionManager::RemovePositionState(const ulong positionId)
+{
+    if(m_positionManager == NULL) return;
+    m_positionManager.RemovePositionState(positionId);
 }
 
 void CTradeAttributionManager::UpsertIntentPositionMap(const ulong positionId, const string intentId)

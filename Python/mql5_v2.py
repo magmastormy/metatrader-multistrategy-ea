@@ -401,12 +401,11 @@ def _bb_width(close: np.ndarray, period: int = 20, mult: float = 2.0):
     std = pd.Series(close).rolling(period, min_periods=1).std(ddof=0).fillna(0).to_numpy(dtype=np.float64)
     return (2 * mult * std) / (mid + 1e-9)
 
-def _macd_hist_norm(close: np.ndarray, fast: int = 12, slow: int = 26, sig: int = 9):
+def _macd_hist_norm(close: np.ndarray, high: np.ndarray, low: np.ndarray, fast: int = 12, slow: int = 26, sig: int = 9):
     macd = _ema(close, fast) - _ema(close, slow)
     signal = _ema(macd, sig)
     hist = macd - signal
-    previous_close = _safe_lag(close, 1, fill_value=float(close[0]) if len(close) else 0.0)
-    atr = compute_atr(np.maximum(close, previous_close), np.minimum(close, previous_close), close, 14)
+    atr = compute_atr(high, low, close, 14)
     return hist / (atr + 1e-9)
 
 def _rolling_zscore(x: np.ndarray, period: int):
@@ -452,7 +451,7 @@ def build_feature_matrix(open_: np.ndarray, high: np.ndarray, low: np.ndarray,
     bb_pct = _bb_pct_b(close, 20, 2.0)
     lag_bb_pct_1 = _safe_lag(bb_pct, 1)
     lag_bb_pct_3 = _safe_lag(bb_pct, 3)
-    macd_norm = _macd_hist_norm(close, 12, 26, 9)
+    macd_norm = _macd_hist_norm(close, high, low, 12, 26, 9)
     lag_macd_1 = _safe_lag(macd_norm, 1)
 
     cols = [

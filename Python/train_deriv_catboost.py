@@ -89,7 +89,7 @@ def main() -> None:
     report_trained_model(model, X_te, y_te, pkl_output,
                          f"deriv_catboost family={prefix}({args.family_id})",
                          metadata)
-    save_train_meta(pkl_output, train[4], val[4], seq_len=args.seq_len, k=args.k, vert=args.vert, family_id=args.family_id)
+    save_train_meta(pkl_output, train[4], val[4], train_label_end=train[5], seq_len=args.seq_len, k=args.k, vert=args.vert, family_id=args.family_id)
 
 
 if __name__ == "__main__":

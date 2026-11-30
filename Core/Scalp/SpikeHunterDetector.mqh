@@ -102,14 +102,14 @@ public:
    {
       m_symbolStates[idx].symbol                = symbol;
       m_symbolStates[idx].isActive              = true;
-      m_symbolStates[idx].tickWindowStart       = TimeCurrent();
+      m_symbolStates[idx].tickWindowStart       = 0;
       m_symbolStates[idx].tickWindowCount       = 0;
       m_symbolStates[idx].tickRateBaseline      = 0.0;
       m_symbolStates[idx].velocityTriggered     = false;
       m_symbolStates[idx].consecutiveUpTicks    = 0;
       m_symbolStates[idx].consecutiveDownTicks  = 0;
       m_symbolStates[idx].lastBid               = 0.0;
-      m_symbolStates[idx].directionWindowStart  = TimeCurrent();
+      m_symbolStates[idx].directionWindowStart  = 0;
       m_symbolStates[idx].directionTriggered    = false;
       m_symbolStates[idx].directionSign         = 0;
       m_symbolStates[idx].currentATR            = 0.0;
@@ -117,6 +117,7 @@ public:
       m_symbolStates[idx].compressionTriggered  = false;
       m_symbolStates[idx].confluenceCount       = 0;
       m_symbolStates[idx].lastSpikeTradeTime    = 0;
+      m_symbolStates[idx].lastSpikeTradeAttemptTime = 0;
       m_symbolStates[idx].lastSpikeDetectionTime = 0;
       m_symbolStates[idx].inSpikeCooldown       = false;
       m_symbolStates[idx].lastDiagTime          = 0;
@@ -181,9 +182,15 @@ public:
 
 // Count ticks per 1-second window, maintain EMA baseline,
 // trigger when currentRate > baseline * velocityMultiplier
-   void UpdateTickVelocity(int idx)
+   void UpdateTickVelocity(int idx, datetime tickTime)
    {
-      datetime now = TimeCurrent();
+      datetime now = tickTime;
+      if(m_symbolStates[idx].tickWindowStart <= 0 || now < m_symbolStates[idx].tickWindowStart)
+      {
+         m_symbolStates[idx].tickWindowStart = now;
+         m_symbolStates[idx].tickWindowCount = 0;
+         m_symbolStates[idx].velocityTriggered = false;
+      }
       m_symbolStates[idx].tickWindowCount++;
 
       int elapsedSeconds = (int)(now - m_symbolStates[idx].tickWindowStart);
@@ -207,9 +214,11 @@ public:
    }
 
 // Track consecutive ticks in one direction within a time window
-   void UpdateDirectionAccumulation(int idx, double bid)
+   void UpdateDirectionAccumulation(int idx, double bid, datetime tickTime)
    {
-      datetime now = TimeCurrent();
+      datetime now = tickTime;
+      if(m_symbolStates[idx].directionWindowStart <= 0 || now < m_symbolStates[idx].directionWindowStart)
+         m_symbolStates[idx].directionWindowStart = now;
 
       // Check if window expired (consecutiveTickWindowMs)
       // use long to prevent integer overflow on stale windows
@@ -328,6 +337,7 @@ public:
    int      GetDirectionSign(int idx) const        { return m_symbolStates[idx].directionSign; }
    double   GetCurrentATR(int idx) const           { return m_symbolStates[idx].currentATR; }
    datetime GetLastSpikeTradeTime(int idx) const   { return m_symbolStates[idx].lastSpikeTradeTime; }
+   datetime GetLastSpikeTradeAttemptTime(int idx) const { return m_symbolStates[idx].lastSpikeTradeAttemptTime; }
    bool     IsVelocityTriggered(int idx) const     { return m_symbolStates[idx].velocityTriggered; }
    bool     IsDirectionTriggered(int idx) const    { return m_symbolStates[idx].directionTriggered; }
    bool     IsCompressionTriggered(int idx) const  { return m_symbolStates[idx].compressionTriggered; }
@@ -340,6 +350,11 @@ public:
    }
 
 // Spike trade filled â€?record trade time and arm the cooldown
+   void MarkSpikeTradeAttempted(int idx)
+   {
+      m_symbolStates[idx].lastSpikeTradeAttemptTime = TimeCurrent();
+   }
+
    void MarkSpikeTradeOpened(int idx)
    {
       m_symbolStates[idx].lastSpikeTradeTime = TimeCurrent();

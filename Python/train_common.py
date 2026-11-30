@@ -10,6 +10,7 @@ import pandas as pd
 from scipy.stats import spearmanr
 
 from data_pipeline import PipelineMetadata, build_scaled_dataset_splits
+from safe_pickle import safe_pickle_load
 
 
 FAMILY_PREFIXES = [
@@ -61,6 +62,28 @@ def load_split(
     return X_tr, X_va, X_te, y_tr, y_va, y_te, metadata
 
 
+def load_split_with_label_ends(
+    csv: str,
+    seq_len: int = 60,
+    k: float = 1.5,
+    vert: int = 20,
+    family_id: int = -1,
+    asset_class: int = -1,
+    scaler_output: Optional[str] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray,
+           np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray,
+           PipelineMetadata]:
+    train, val, test, metadata = build_scaled_dataset_splits(
+        csv, seq_len=seq_len, k=k, vertical_bars=vert,
+        family_id=family_id, asset_class=asset_class, scaler_output=scaler_output,
+    )
+    return (
+        train[0].reshape(len(train[0]), -1), val[0].reshape(len(val[0]), -1),
+        test[0].reshape(len(test[0]), -1), train[1], val[1], test[1],
+        train[4], val[4], test[4], train[5], val[5], test[5], metadata,
+    )
+
+
 def load_split_full(
     csv: str,
     seq_len: int = 60,
@@ -71,23 +94,11 @@ def load_split_full(
     scaler_output: Optional[str] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray,
            np.ndarray, np.ndarray, np.ndarray, PipelineMetadata]:
-    """Like ``load_split`` but also returns the per-split label timestamps
-    (``ts_tr``, ``ts_va``, ``ts_te``) so trainers can persist each model's
-    training range for stacker decontamination."""
-    train, val, test, metadata = build_scaled_dataset_splits(
-        csv,
-        seq_len=seq_len,
-        k=k,
-        vertical_bars=vert,
-        family_id=family_id,
-        asset_class=asset_class,
-        scaler_output=scaler_output,
+    arrays = load_split_with_label_ends(
+        csv, seq_len=seq_len, k=k, vert=vert, family_id=family_id,
+        asset_class=asset_class, scaler_output=scaler_output,
     )
-    X_tr = train[0].reshape(len(train[0]), -1)
-    X_va = val[0].reshape(len(val[0]), -1)
-    X_te = test[0].reshape(len(test[0]), -1)
-    return (X_tr, X_va, X_te, train[1], val[1], test[1],
-            train[4], val[4], test[4], metadata)
+    return (*arrays[:9], arrays[12])
 
 
 def _meta_path(model_path: str) -> Path:
@@ -98,17 +109,21 @@ def save_train_meta(
     model_path: str,
     ts_train: np.ndarray,
     ts_val: Optional[np.ndarray] = None,
+    train_label_end: Optional[np.ndarray] = None,
     **extra,
 ) -> str:
-    """Write ``<model>.trainmeta.json`` recording the time range each base
-    model was fit on, so ``stacker_fit_indices`` can exclude in-sample rows
-    when fitting the meta-learner."""
+    if train_label_end is None:
+        raise ValueError("train_label_end is required for stacker decontamination")
     ts_train = np.asarray(ts_train)
+    train_label_end = np.asarray(train_label_end)
+    if len(ts_train) != len(train_label_end):
+        raise ValueError("train timestamps and label-end timestamps must align")
     meta = {
         "model": Path(str(model_path)).name,
         "n_train": int(len(ts_train)),
         "train_start": str(pd.Timestamp(ts_train.min())),
         "train_end": str(pd.Timestamp(ts_train.max())),
+        "train_label_end": str(pd.Timestamp(train_label_end.max())),
     }
     if ts_val is not None and len(ts_val):
         ts_val = np.asarray(ts_val)
@@ -145,28 +160,23 @@ def stacker_fit_indices(
 ) -> np.ndarray:
     """Row indices of ``X_all`` safe for fitting the ridge meta-learner.
 
-    Baseline is the validation region (``>= n_train_rows``): every base model
-    trained on the train split, so train-row predictions are in-sample. Each
-    documented ``.trainmeta.json`` ``train_end`` then tightens the mask by
-    timestamp, which matters when base models were fit on different splits
-    (different ``seq_len``/``family_id``/``asset_class`` produce different row
-    sets over the same bars). Models without metadata are assumed to share
-    this split - the val-only bound already excludes their train rows.
+    Baseline is the validation region (``>= n_train_rows``). Every base must
+    document its actual label-end timestamp, because a late barrier touch can
+    make a training label overlap a later sample's features. Missing or corrupt
+    metadata and empty clean masks are errors, never permission to fit in-sample.
     """
     ts_ns = _ts_to_ns(np.asarray(ts_all))
     mask = np.zeros(len(ts_all), dtype=bool)
     mask[n_train_rows:] = True
 
-    missing: list = []
     cutoff: Optional[int] = None
     for path in model_paths:
         if not path:
-            continue
+            raise ValueError("Stacker base model path is missing")
         meta = load_train_meta(path)
-        end = meta.get("train_end") if meta else None
+        end = meta.get("train_label_end") if meta else None
         if end is None:
-            missing.append(Path(str(path)).name)
-            continue
+            raise ValueError(f"Missing label-end metadata for stacker base: {path}")
         end_ns = np.datetime64(end).astype("datetime64[ns]").astype(np.int64)
         cutoff = int(end_ns) if cutoff is None else max(cutoff, int(end_ns))
 
@@ -174,10 +184,7 @@ def stacker_fit_indices(
         mask &= ts_ns > cutoff
     idx = np.flatnonzero(mask)
     if len(idx) == 0:
-        idx = np.arange(n_train_rows, len(ts_all))
-        print("stacker: metadata-clean mask is empty; fell back to val rows only")
-    if missing:
-        print(f"stacker: no .trainmeta.json for {missing}; assumed same-split")
+        raise ValueError("Stacker has no uncontaminated fitting rows")
     return idx
 
 
@@ -337,7 +344,7 @@ def export_onnx(
     output: str,
     n_features: int,
     model_name: str,
-) -> None:
+) -> bool:
     """Best-effort ONNX export via onnxmltools using a model-specific converter.
 
     ``converter`` is one of ``"xgboost"``, ``"lightgbm"`` or ``"catboost"`` and
@@ -357,5 +364,7 @@ def export_onnx(
         Path(output).parent.mkdir(parents=True, exist_ok=True)
         onnxmltools.utils.save_model(onnx_model, output)
         print(f"onnx={output}")
+        return True
     except ImportError:
         print(f"onnxmltools not installed; skipped ONNX export for {model_name}")
+        return False

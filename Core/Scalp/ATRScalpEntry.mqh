@@ -195,7 +195,8 @@ public:
       string dirStr = (direction == 1) ? "BUY" : "SELL";
       bool result = m_tradeManager.OpenPosition(symbol, orderType, lotSize, entryPrice,
                                                 slPips, tpPips, "ATR-SCALP|" + dirStr,
-                                                (uint)magic);
+                                                (uint)magic, "ATR-SCALP|" + riskResult.virtualReservationOwnerTag,
+                                                riskResult.riskPercent, riskResult.virtualReservationOwnerTag);
       STradeExecutionReceipt receipt;
       m_tradeManager.GetLastExecutionReceipt(receipt);
       if(receipt.accepted && riskResult.virtualReservationOwnerTag != "")
@@ -205,8 +206,12 @@ public:
                                                  filledLotSize,
                                                  riskResult.riskPercent * filledLotSize / validatedLotSize);
       }
-      else if(!result && !receipt.accepted)
+      else if(!result && !m_tradeManager.WasLastSubmissionAttempted() &&
+              !m_tradeManager.HasAsyncReservationOwner(riskResult.virtualReservationOwnerTag))
          m_riskManager.ReleaseVirtualPosition(riskResult.virtualReservationOwnerTag);
+      if(result || m_tradeManager.HasAsyncReservationOwner(riskResult.virtualReservationOwnerTag) ||
+         !m_tradeManager.WasLastSubmissionAttempted())
+         riskResult.virtualReservationOwnerTag = "";
 
       if(result)
       {

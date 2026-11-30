@@ -1,10 +1,12 @@
 """MT5 log file tailer — watches and parses tagged log entries in real-time."""
 
 import asyncio
+import codecs
 import glob
 import logging
 import os
 import re
+from contextlib import suppress
 from datetime import datetime
 from typing import Any, Callable, Coroutine, Optional
 
@@ -83,6 +85,55 @@ class MT5LogTailer:
         self._running = False
         self._current_file: Optional[str] = None
         self._file_offset: int = 0
+        self._file_identity: Optional[tuple[int, int]] = None
+        self._tail_anchor = b""
+        self._observed_size = 0
+        self._observed_mtime_ns = 0
+        self._decoder: Optional[codecs.IncrementalDecoder] = None
+        self._pending_line = ""
+        self._stop_event = asyncio.Event()
+        self._task: Optional[asyncio.Task] = None
+
+    def _reset_reader(self) -> None:
+        self._file_offset = 0
+        self._tail_anchor = b""
+        self._observed_size = 0
+        self._observed_mtime_ns = 0
+        self._decoder = None
+        self._pending_line = ""
+
+    @staticmethod
+    def _identity(stat_result: os.stat_result) -> tuple[int, int]:
+        return stat_result.st_dev, stat_result.st_ino
+
+    @staticmethod
+    def _read_anchor(handle, offset: int) -> bytes:
+        if offset <= 0:
+            return b""
+        start = max(0, offset - 64)
+        handle.seek(start)
+        return handle.read(offset - start)
+
+    def _activate_file(self, filepath: str) -> None:
+        try:
+            stat_result = os.stat(filepath)
+        except OSError:
+            return
+        identity = self._identity(stat_result)
+        if filepath == self._current_file and identity == self._file_identity:
+            return
+        self._current_file = filepath
+        self._file_identity = identity
+        self._reset_reader()
+        self._file_offset = stat_result.st_size
+        self._observed_size = stat_result.st_size
+        self._observed_mtime_ns = stat_result.st_mtime_ns
+        try:
+            with open(filepath, "rb") as log_file:
+                self._tail_anchor = self._read_anchor(log_file, self._file_offset)
+        except OSError:
+            self._file_offset = 0
+        logger.info("Watching log file: %s", filepath)
 
     # -----------------------------------------------------------------------
     # Log file discovery
@@ -241,85 +292,121 @@ class MT5LogTailer:
                 logger.error("Log callback error: %s", e)
 
     async def _read_new_lines(self, filepath: str) -> None:
-        """Read new lines from the current log file starting at offset."""
         try:
-            with open(filepath, "r", encoding="utf-8", errors="replace") as f:
-                f.seek(self._file_offset)
-                for line in f:
-                    entry = self.parse_line(line)
-                    if entry:
-                        await self._dispatch(entry)
-                self._file_offset = f.tell()
+            with open(filepath, "rb") as log_file:
+                stat_result = os.fstat(log_file.fileno())
+                file_size = stat_result.st_size
+                identity = self._identity(stat_result)
+                if identity != self._file_identity:
+                    self._file_identity = identity
+                    self._reset_reader()
+                same_size_rewrite = (
+                    self._decoder is not None
+                    and self._file_offset == file_size == self._observed_size
+                    and stat_result.st_mtime_ns != self._observed_mtime_ns
+                )
+                if self._file_offset > file_size or same_size_rewrite:
+                    self._reset_reader()
+                elif self._decoder is not None and self._tail_anchor and self._file_offset >= len(self._tail_anchor):
+                    log_file.seek(self._file_offset - len(self._tail_anchor))
+                    if log_file.read(len(self._tail_anchor)) != self._tail_anchor:
+                        self._reset_reader()
+                log_file.seek(self._file_offset)
+                raw = log_file.read()
+                self._file_offset = log_file.tell()
+                self._tail_anchor = self._read_anchor(log_file, self._file_offset)
+                self._observed_size = file_size
+                self._observed_mtime_ns = stat_result.st_mtime_ns
+
+            if not raw:
+                return
+            if self._decoder is None:
+                if raw.startswith(codecs.BOM_UTF16_LE):
+                    encoding = "utf-16"
+                elif raw.startswith(codecs.BOM_UTF8[:2]) and len(raw) < 3:
+                    self._file_offset -= len(raw)
+                    return
+                elif raw.startswith(codecs.BOM_UTF8):
+                    encoding = "utf-8-sig"
+                elif len(raw) < 4 and b"\n" not in raw and b"\r" not in raw:
+                    self._file_offset -= len(raw)
+                    return
+                elif raw[:256].count(b"\x00") > max(4, len(raw) // 4):
+                    encoding = "utf-16-le"
+                else:
+                    encoding = "utf-8"
+                self._decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
+
+            decoded = self._pending_line + self._decoder.decode(raw, final=False)
+            lines = decoded.splitlines(keepends=True)
+            if lines and not lines[-1].endswith(("\n", "\r")):
+                self._pending_line = lines.pop()
+            else:
+                self._pending_line = ""
+            for line in lines:
+                entry = self.parse_line(line)
+                if entry:
+                    await self._dispatch(entry)
         except FileNotFoundError:
             logger.warning("Log file disappeared: %s", filepath)
-        except Exception as e:
-            logger.error("Error reading log file: %s", e)
+        except Exception as exc:
+            logger.error("Error reading log file: %s", exc)
 
     async def start(self) -> None:
-        """Start watching log files."""
         self._running = True
+        self._stop_event.clear()
+        self._task = asyncio.current_task()
         logger.info("MT5 log tailer starting...")
-
-        # Try watchfiles first, fall back to polling
         try:
-            from watchfiles import awatch
-            await self._run_with_watchfiles(awatch)
-        except ImportError:
-            logger.info("watchfiles not available, using polling")
-            await self._run_with_polling()
+            try:
+                from watchfiles import awatch
+            except ImportError:
+                logger.info("watchfiles not available, using polling")
+                await self._run_with_polling()
+            else:
+                await self._run_with_watchfiles(awatch)
+        finally:
+            self._task = None
 
     async def stop(self) -> None:
-        """Stop watching."""
         self._running = False
+        self._stop_event.set()
+        task = self._task
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
     async def _run_with_polling(self) -> None:
-        """Fallback: poll log file for new content."""
         while self._running:
             log_dir = self._discover_log_dir()
             if log_dir:
                 filepath = self._find_current_log_file(log_dir)
                 if filepath:
-                    # Handle file rotation
-                    if filepath != self._current_file:
-                        self._current_file = filepath
-                        self._file_offset = 0  # Start from beginning of new file
-                        logger.info("Watching log file: %s", filepath)
-
+                    self._activate_file(filepath)
                     await self._read_new_lines(filepath)
-
-            await asyncio.sleep(LOG_POLL_INTERVAL)
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=LOG_POLL_INTERVAL)
+            except asyncio.TimeoutError:
+                pass
 
     async def _run_with_watchfiles(self, awatch) -> None:
-        """Use watchfiles for efficient file watching."""
         log_dir = self._discover_log_dir()
         if not log_dir:
             logger.warning("No MT5 log directory found, falling back to polling")
             await self._run_with_polling()
             return
 
-        # Initial read of current file
         filepath = self._find_current_log_file(log_dir)
         if filepath:
-            self._current_file = filepath
-            # Start from end of file (only new entries)
-            try:
-                self._file_offset = os.path.getsize(filepath)
-            except OSError:
-                self._file_offset = 0
-            logger.info("Watching log file: %s", filepath)
+            self._activate_file(filepath)
 
         async for changes in awatch(log_dir):
             if not self._running:
                 break
-
-            for change_type, path in changes:
-                if not path.endswith(".log"):
-                    continue
-
-                # Handle file rotation
-                if path != self._current_file:
-                    self._current_file = path
-                    self._file_offset = 0
-                    logger.info("Rotated to new log file: %s", path)
-
-                await self._read_new_lines(path)
+            if not any(str(path).endswith(".log") for _, path in changes):
+                continue
+            filepath = self._find_current_log_file(log_dir)
+            if filepath:
+                self._activate_file(filepath)
+                await self._read_new_lines(filepath)

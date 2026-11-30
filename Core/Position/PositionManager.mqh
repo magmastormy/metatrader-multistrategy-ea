@@ -82,6 +82,11 @@ public:
                                            slPips, tpPips, clusterCode, strategyRole);
     }
 
+    void RemovePositionState(const ulong positionId)
+    {
+        m_stateStore.RemovePositionState(positionId);
+    }
+
     int GetPositionStateCount() const { return m_stateStore.GetPositionStateCount(); }
 
     // Position State Tracking accessors (for TradeAttributionManager)

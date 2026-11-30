@@ -71,8 +71,6 @@ public:
             m_entries[idx].neuralNet = new CNeuralNetworkStrategy();
             if(m_entries[idx].neuralNet != NULL)
             {
-                m_entries[idx].neuralNet.SetOnlineTrainingEnabled(true);
-                m_entries[idx].neuralNet.SetWeightMutationEnabled(true);
                 m_entries[idx].neuralNet.SetConfidenceThreshold(confidenceThreshold);
 
                 if(!m_entries[idx].neuralNet.Initialize(symbol, timeframe))
@@ -82,7 +80,6 @@ public:
                     return NULL;
                 }
 
-                m_entries[idx].neuralNet.ConfigureOnlineLearning(true, 5, 300, 100);
                 m_entries[idx].timeframe = timeframe;
                 m_entries[idx].active = true;
                 Print("[NeuralNetRegistry] Neural Network created for ", symbol);

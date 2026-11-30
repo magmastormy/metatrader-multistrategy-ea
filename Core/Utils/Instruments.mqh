@@ -17,68 +17,67 @@ class CPositionSizer;
 class CTradeManager;
 class CPerformanceAnalytics;
 
-// Manual list (Mode A) - Optimized for Deriv broker compatibility
-// NOTE: Removed duplicates, preferring.0 suffix for Deriv symbols
+// Manual list using broker-native symbol names without suffix aliases.
 static const string s_manualInstrumentList[] = {
-    // Major Forex Pairs (Deriv.0 format preferred)
-    "EURUSD.0", "GBPUSD.0", "USDJPY.0", "USDCHF.0", "AUDUSD.0", "NZDUSD.0",
-    "USDCAD.0", "EURGBP.0", "EURJPY.0", "GBPJPY.0", "AUDJPY.0", "EURAUD.0",
-    "EURCHF.0", "GBPCHF.0", "AUDCAD.0", "AUDNZD.0", "CADJPY.0", "CHFJPY.0",
-    "NZDCAD.0", "NZDJPY.0", "NZDCHF.0",
+    // Major Forex Pairs
+    "EURUSD", "GBPUSD", "USDJPY", "USDCHF", "AUDUSD", "NZDUSD",
+    "USDCAD", "EURGBP", "EURJPY", "GBPJPY", "AUDJPY", "EURAUD",
+    "EURCHF", "GBPCHF", "AUDCAD", "AUDNZD", "CADJPY", "CHFJPY",
+    "NZDCAD", "NZDJPY", "NZDCHF",
 
-    // Metals (Deriv.0 format)
-    "XAUUSD.0", "XAGUSD.0", "XPTUSD.0", "XPDUSD.0",
+    // Metals
+    "XAUUSD", "XAGUSD", "XPTUSD", "XPDUSD",
 
-    // Indices & CFDs (Note: Most indices not available on Deriv)
-    "US30.0", "US500.0", "NAS100.0",
+    // Indices & CFDs
+    "US30", "US500", "NAS100",
 
     // Commodities
-    "WTICOUSD.0", "BRENTUSD.0", "NGASUSD.0", "COPPER.0",
+    "WTICOUSD", "BRENTUSD", "NGASUSD", "COPPER",
 
-    // Crypto Majors (Deriv.0 format)
-    "BTCUSD.0", "ETHUSD.0", "LTCUSD.0", "XRPUSD.0", "ADAUSD.0", "SOLUSD.0",
-    "BNBUSD.0", "DOGEUSD.0", "DOTUSD.0", "SHIBUSD.0",
+    // Crypto Majors
+    "BTCUSD", "ETHUSD", "LTCUSD", "XRPUSD", "ADAUSD", "SOLUSD",
+    "BNBUSD", "DOGEUSD", "DOTUSD", "SHIBUSD",
 
     // Volatility Indices (Standard)
-    "Volatility 10 Index.0",
-    "Volatility 25 Index.0",
-    "Volatility 50 Index.0",
-    "Volatility 75 Index.0",
-    "Volatility 100 Index.0",
+    "Volatility 10 Index",
+    "Volatility 25 Index",
+    "Volatility 50 Index",
+    "Volatility 75 Index",
+    "Volatility 100 Index",
 
     // Volatility Indices (1-second variants)
-    "Volatility 10 (1s) Index.0",
-    "Volatility 25 (1s) Index.0",
-    "Volatility 50 (1s) Index.0",
-    "Volatility 75 (1s) Index.0",
-    "Volatility 100 (1s) Index.0",
-    "Volatility 150 (1s) Index.0",
-    "Volatility 200 (1s) Index.0",
-    "Volatility 250 (1s) Index.0",
+    "Volatility 10 (1s) Index",
+    "Volatility 25 (1s) Index",
+    "Volatility 50 (1s) Index",
+    "Volatility 75 (1s) Index",
+    "Volatility 100 (1s) Index",
+    "Volatility 150 (1s) Index",
+    "Volatility 200 (1s) Index",
+    "Volatility 250 (1s) Index",
 
     // Jump Indices
-    "Jump 10 Index.0",
-    "Jump 25 Index.0",
-    "Jump 50 Index.0",
-    "Jump 75 Index.0",
-    "Jump 100 Index.0",
+    "Jump 10 Index",
+    "Jump 25 Index",
+    "Jump 50 Index",
+    "Jump 75 Index",
+    "Jump 100 Index",
 
     // Crash/Boom Indices
-    "Crash 1000 Index.0",
-    "Crash 500 Index.0",
-    "Boom 1000 Index.0",
-    "Boom 500 Index.0",
+    "Crash 1000 Index",
+    "Crash 500 Index",
+    "Boom 1000 Index",
+    "Boom 500 Index",
 
     // Range Break Indices
-    "Range Break 100 Index.0",
-    "Range Break 200 Index.0",
+    "Range Break 100 Index",
+    "Range Break 200 Index",
 
-    // Step Indices (Deriv variants)
-    "Step Index.0",
-    "Step Index 200.0",
-    "Step Index 300.0",
-    "Step Index 400.0",
-    "Step Index 500.0"
+    // Step Indices
+    "Step Index",
+    "Step Index 200",
+    "Step Index 300",
+    "Step Index 400",
+    "Step Index 500"
 
 };
 

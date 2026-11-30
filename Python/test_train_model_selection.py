@@ -1,7 +1,9 @@
 import ast
 import json
+import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 class TrainModelSelectionTests(unittest.TestCase):
@@ -14,6 +16,26 @@ class TrainModelSelectionTests(unittest.TestCase):
             for node in cls.tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
+
+    def test_native_manifest_is_an_exclusive_bounded_training_source(self):
+        source = Path(__file__).with_name("train_model.py").read_text(encoding="utf-8")
+        self.assertIn('source.add_argument("--manifest"', source)
+        self.assertIn("iter_native_symbol_frames(", source)
+        self.assertIn("max_sequence_bytes=", source)
+        self.assertIn("add_mutually_exclusive_group(required=True)", source)
+
+    def test_native70_training_rejects_unverified_csv_input(self):
+        import train_model
+
+        argv = [
+            "train_model.py", "--csv", "unverified.csv",
+            "--deployment-target", "mt5-onnx",
+        ]
+        with patch.object(sys, "argv", argv), patch.object(
+            train_model.pd, "read_csv", side_effect=AssertionError("raw CSV was read")
+        ):
+            with self.assertRaisesRegex(ValueError, "requires --manifest"):
+                train_model.main()
 
     def test_candidate_training_only_uses_validation_metrics(self):
         candidate = self.functions["train_candidate"]
@@ -72,24 +94,24 @@ class TrainModelSelectionTests(unittest.TestCase):
     def test_legacy_notebook_candidates_and_cpcv_exclude_holdout(self):
         path = Path(__file__).with_name("Multi_Mt5_Colab_Notebook.ipynb")
         notebook = json.loads(path.read_text(encoding="utf-8"))
-        candidate_cell = next(
-            cell for cell in notebook["cells"]
-            if "def train_candidate(" in "".join(cell.get("source", []))
-        )
-        candidate_source = "".join(candidate_cell["source"]).split("def train_candidate(", 1)[1].split("def train_lightgbm(", 1)[0]
-        cpcv_source = "".join(notebook["cells"][19].get("source", []))
         code = "\n".join(
             "".join(cell.get("source", []))
             for cell in notebook["cells"]
             if cell.get("cell_type") == "code"
         )
+        training_cell = next(cell for cell in code.split("\n\n") if 'str(PROJECT_DIR / "train_model.py")' in cell)
 
-        self.assertNotIn("test_split", candidate_source)
-        self.assertNotIn("test_loader", candidate_source)
+        self.assertNotIn("def train_candidate", code)
+        self.assertNotIn("test_loader", code)
         self.assertNotIn("test_ic", code)
-        self.assertIn("arrays_all = raw_train_split", cpcv_source)
-        self.assertNotIn("raw_test_split", cpcv_source)
-        self.assertIn("deploy_ok = best_val_ic >= min_ic_threshold", cpcv_source)
+        self.assertIn('"--manifest", str(NATIVE_EXPORT_DIR)', training_cell)
+        self.assertIn('"--deployment-target", "mt5-onnx"', training_cell)
+        self.assertIn('"--seq-len", "60"', training_cell)
+        self.assertNotIn("--force-export", training_cell)
+        self.assertIn("subprocess.check_call(training_command", training_cell)
+        trainer = Path(__file__).with_name("train_model.py").read_text(encoding="utf-8")
+        self.assertIn("arrays = raw_train_split", trainer)
+        self.assertIn('deploy_ok = best_val_ic >= args.min_val_ic and cpcv["deploy_gate"]', trainer)
 
     def test_kaggle_notebook_keeps_holdout_out_of_selection_and_gate(self):
         notebook_path = Path(__file__).with_name("EA_Model_Training_Kaggle.ipynb")
@@ -99,20 +121,19 @@ class TrainModelSelectionTests(unittest.TestCase):
             for cell in notebook["cells"]
             if cell.get("cell_type") == "code"
         ]
-        selection_cell = next(cell for cell in cells if "# --- Select best model ---" in cell)
-        gate_cell = next(cell for cell in cells if "DEPLOYMENT GATE: FAIL (CPCV unavailable)" in cell)
-        metadata_cell = next(cell for cell in cells if "val_f1_macro" in cell and "cpcv_status" in cell)
-        holdout_report = next(cell for cell in cells if "BACKTEST RESULTS (Test Set)" in cell)
+        training_cell = next(cell for cell in cells if 'str(PROJECT_DIR / "train_model.py")' in cell)
+        handoff_cell = next(cell for cell in cells if "DEPLOYMENT HANDOFF" in cell)
+        code = "\n".join(cells)
 
-        self.assertNotIn("test_loader", selection_cell)
-        self.assertNotIn("test_ic", selection_cell)
-        self.assertIn("deploy_gate = False", gate_cell)
-        self.assertIn("timestamps_ns[train_mask | val_mask]", gate_cell)
-        self.assertNotIn("test_ic", metadata_cell)
-        self.assertNotIn("test_metrics", metadata_cell)
-        self.assertIn("test_loader", holdout_report)
-        self.assertNotIn("deploy_gate", holdout_report)
-        self.assertLess(cells.index(metadata_cell), cells.index(holdout_report))
+        self.assertNotIn("# --- Select best model ---", code)
+        self.assertNotIn("def train_candidate", code)
+        self.assertNotIn("test_loader", code)
+        self.assertNotIn("test_ic", code)
+        self.assertNotIn("--force-export", training_cell)
+        self.assertIn('"--manifest", str(NATIVE_EXPORT_DIR)', training_cell)
+        self.assertIn('"--deployment-target", "mt5-onnx"', training_cell)
+        self.assertIn('"--seq-len", "60"', training_cell)
+        self.assertLess(cells.index(training_cell), cells.index(handoff_cell))
 
     def test_standalone_candidate_training_never_reads_holdout(self):
         source_path = Path(__file__).with_name("mql5_v2.py")
@@ -157,49 +178,30 @@ class TrainModelSelectionTests(unittest.TestCase):
 
     def test_colab_generator_keeps_holdout_out_of_pytorch_candidates_and_cpcv(self):
         source_path = Path(__file__).with_name("write_colab.py")
-        tree = ast.parse(source_path.read_text(encoding="utf-8"))
-        notebook_assignment = next(
-            node
-            for node in tree.body
-            if isinstance(node, ast.Assign)
-            and any(isinstance(target, ast.Name) and target.id == "notebook" for target in node.targets)
-        )
-        notebook = ast.literal_eval(notebook_assignment.value)
-        cell = next(
-            cell
-            for cell in notebook["cells"]
-            if "def train_candidate_amp" in "".join(cell.get("source", []))
-        )
-        cell_source = "".join(cell["source"])
-        candidate_source = cell_source.split("    def train_candidate_amp", 1)[1].split("    results = {}", 1)[0]
-        cpcv_source = cell_source.split("        X_all = raw_train_split[0]", 1)[1].split("        ok = val_ic", 1)[0]
-
-        self.assertNotIn("test_split", candidate_source)
-        self.assertNotIn("test_loader", candidate_source)
-        self.assertNotIn("raw_val_split", cpcv_source)
-        self.assertNotIn("raw_test_split", cpcv_source)
-        self.assertIn("ok = val_ic >= cfg.min_val_ic", cell_source)
-
+        source = source_path.read_text(encoding="utf-8")
+        self.assertNotIn("def train_candidate", source)
+        self.assertNotIn("test_loader", source)
+        self.assertNotIn("test_ic", source)
         generated_path = Path(__file__).with_name("train_all_models_colab.ipynb")
         generated_notebook = json.loads(generated_path.read_text(encoding="utf-8"))
-        generated_cell = next(
-            cell
-            for cell in generated_notebook["cells"]
-            if "def train_candidate_amp" in "".join(cell.get("source", []))
-        )
-        generated_source = "".join(generated_cell["source"])
-        self.assertNotIn("test_loader = build_loader(test_split", generated_source)
-        self.assertIn("X_all = raw_train_split[0]", generated_source)
-        self.assertNotIn("X_all = np.concatenate([raw_train_split[0], raw_val_split[0], raw_test_split[0]])", generated_source)
-
-        all_generated_code = "\n".join(
+        code_cells = [
             "".join(cell.get("source", []))
             for cell in generated_notebook["cells"]
             if cell.get("cell_type") == "code"
-        )
-        self.assertNotIn("test_ic", all_generated_code)
-        self.assertNotIn("X_te", all_generated_code)
-        self.assertNotIn("r_te", all_generated_code)
+        ]
+        code = "\n".join(code_cells)
+        training_cell = next(cell for cell in code_cells if "training_command = [" in cell)
+        self.assertNotIn("def train_candidate", code)
+        self.assertNotIn("test_loader", code)
+        self.assertNotIn("test_ic", code)
+        self.assertNotIn("X_te", code)
+        self.assertNotIn("r_te", code)
+        self.assertNotIn("--force-export", training_cell)
+        self.assertIn('"--manifest", str(NATIVE_EXPORT_DIR)', training_cell)
+        self.assertIn('"--deployment-target", "mt5-onnx"', training_cell)
+        self.assertIn('"--seq-len", "60"', training_cell)
+        self.assertIn('str(PROJECT_DIR / "train_model.py")', code)
+        self.assertIn("subprocess.check_call(training_command", code)
 
 
 if __name__ == "__main__":

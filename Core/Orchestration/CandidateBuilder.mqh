@@ -685,11 +685,8 @@ public:
         // Per-trade cap clamp: the lot here is the product of the modifiers above, so it is checked
         // against GetEffectiveRiskPerTrade before the full gate sees it at its final value.
         double finalTradeRisk = m_riskManager.CalculateTradeRisk(symbol, candidate.lotSize, candidate.stopLossPips);
-        // -1.0 means the broker would not price the stop (missing tick value/size) and 0.0 means the
-        // request itself was unsizable. Substituting proposedRisk here - the number the plan WANTED -
-        // would let an unmeasurable trade pass the cap by construction, which is the fail-open shape
-        // item 44 names; the full gate rejects it a few calls later with "Unable to calculate trade risk",
-        // so the only thing the old fallback bought was a less specific log line.
+        // A non-positive value means the broker could not price the stop. Substituting proposedRisk here,
+        // the number the plan wanted, would let an unmeasurable trade pass the cap by construction.
         if(finalTradeRisk <= 0.0)
         {
             PrintFormat("[RISK-GATE-REJECT] %s | reason=risk_unmeasurable | lot=%.4f | stop=%.1f pips | the stop cannot be priced, so the risk cannot be capped",
@@ -801,7 +798,21 @@ public:
                         bool useStrategyStops = false, double proposedSL = 0.0, double proposedTP = 0.0)
     {
         double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
-        if(point <= 0) point = 0.00001;
+        if(!MathIsValidNumber(point) || point <= 0.0 ||
+           !MathIsValidNumber(candidate.entryPrice) || candidate.entryPrice <= 0.0)
+        {
+            PrintFormat("[CANDIDATE-BUILDER] %s | stop geometry unavailable: invalid point or entry price", symbol);
+            return false;
+        }
+
+        MqlTick tick;
+        if(!SymbolInfoTick(symbol, tick) ||
+           !MathIsValidNumber(tick.bid) || !MathIsValidNumber(tick.ask) ||
+           tick.bid <= 0.0 || tick.ask <= tick.bid)
+        {
+            PrintFormat("[CANDIDATE-BUILDER] %s | stop geometry unavailable: invalid quote", symbol);
+            return false;
+        }
         
         bool isSynthetic = IsSyntheticIndexSymbolName(symbol);
 
@@ -810,16 +821,23 @@ public:
         if(ctx.dominantCluster == MEAN_REVERSION_CLUSTER)
             minRR = m_minRRMeanReversion;
         
-        // ATR14 through CIndicatorManager's shared handle cache, on the chart timeframe by default.
-        // InpStopAtrTimeframe=1 reads H1 ATR(14) instead - the switch this arm exists to measure.
-        // A zero (no cache, no data) leaves the fixed band below in charge, as before.
+        // ATR14 through the shared handle cache. Missing volatility cannot be replaced with an
+        // invented price-percentage stop; explicit strategy stops remain valid without this fallback.
         ENUM_TIMEFRAMES atrTf = (m_stopAtrTimeframe == 1) ? PERIOD_H1 : PERIOD_CURRENT;
         double atrValue = CTradeMgrPricing::CalculateATR(symbol, atrTf, 14);
+        const bool hasStrategyStop = useStrategyStops && proposedSL > 0.0 &&
+                                     MathIsValidNumber(proposedSL);
+        if(!hasStrategyStop &&
+           (!(atrValue > 0.0) || !MathIsValidNumber(atrValue)))
+        {
+            PrintFormat("[CANDIDATE-BUILDER] %s | required ATR unavailable on %s", symbol, EnumToString(atrTf));
+            return false;
+        }
         
         double stopLossPips = 0;
         double takeProfitPips = 0;
 
-        if(useStrategyStops && proposedSL > 0)
+        if(hasStrategyStop)
         {
             stopLossPips = proposedSL;
             takeProfitPips = (proposedTP > 0) ? proposedTP : proposedSL * minRR;
@@ -828,20 +846,12 @@ public:
             PrintFormat("[CANDIDATE-BUILDER] %s | FINDING0 strategy-proposed stops | SL=%.1f TP=%.1f minRR=%.2f",
                         symbol, stopLossPips, takeProfitPips, minRR);
         }
-        else if(atrValue > 0)
+        else
         {
             if(isSynthetic)
                 stopLossPips = (atrValue * 1.5) / point;
             else
                 stopLossPips = (atrValue / point) * 2.0;
-            takeProfitPips = stopLossPips * minRR;
-        }
-        else
-        {
-            int stopLevelPts = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL);
-            double fallbackByStopLevel = MathMax(30.0, (double)stopLevelPts * 2.0);
-            double fallbackByPrice = (candidate.entryPrice * (isSynthetic ? 0.010 : 0.003)) / point;
-            stopLossPips = MathMax(fallbackByStopLevel, fallbackByPrice);
             takeProfitPips = stopLossPips * minRR;
         }
         
@@ -853,10 +863,7 @@ public:
                                      ? m_tradeManager.GetMinimumStopDistance(symbol) / point
                                      : (double)stopLevelPts;
         
-        double spreadPoints = 0;
-        MqlTick tick;
-        if(SymbolInfoTick(symbol, tick) && tick.ask > tick.bid && point > 0)
-            spreadPoints = (tick.ask - tick.bid) / point;
+        double spreadPoints = (tick.ask - tick.bid) / point;
         
         double minSlPips = MathMax((double)MathMax(brokerMinPoints, stopLevelPts) * 1.50,
                                    MathMax(spreadPoints * 3.0, 8.0));
@@ -896,10 +903,12 @@ public:
     bool CheckExecutionCost(const string symbol, const STradeCandidate &candidate)
     {
         double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
-        if(point <= 0) return true;
-        
+        if(!MathIsValidNumber(point) || point <= 0.0) return false;
+
         MqlTick tick;
-        if(!SymbolInfoTick(symbol, tick) || tick.ask <= tick.bid) return true;
+        if(!SymbolInfoTick(symbol, tick) ||
+           !MathIsValidNumber(tick.bid) || !MathIsValidNumber(tick.ask) ||
+           tick.bid <= 0.0 || tick.ask <= tick.bid) return false;
         
         double spreadPoints = (tick.ask - tick.bid) / point;
         if(spreadPoints > 0 && candidate.takeProfitPips > 0)
@@ -922,11 +931,15 @@ public:
         double minLot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
         double marginRequired = 0;
         
-        if(!OrderCalcMargin(candidate.orderType, symbol, minLot, candidate.entryPrice, marginRequired))
-            marginRequired = candidate.entryPrice * minLot / 100.0;
-        
+        if(!OrderCalcMargin(candidate.orderType, symbol, minLot, candidate.entryPrice, marginRequired) ||
+           !MathIsValidNumber(marginRequired) || marginRequired <= 0.0)
+        {
+            PrintFormat("[CANDIDATE-BUILDER] %s | broker margin unavailable: refusing candidate", symbol);
+            return false;
+        }
+
         double freeMargin = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
-        if(freeMargin < marginRequired)
+        if(!MathIsValidNumber(freeMargin) || freeMargin <= 0.0 || freeMargin < marginRequired)
         {
             PrintFormat("[CANDIDATE-BUILDER] %s | insufficient margin: free=%.2f req=%.2f",
                         symbol, freeMargin, marginRequired);

@@ -14,18 +14,18 @@
 class CDashBridgeHealth
 {
 private:
-   int                 m_pScansCount;          // Scans performed
-   int                 m_pSignalsGenerated;
-   int                 m_pSignalsValidated;
-   int                 m_pTradesOpened;
-   int                 m_pSpikeEvents;         // Spike events observed
+   ulong               m_pScansCount;          // Scans performed
+   ulong               m_pSignalsGenerated;
+   ulong               m_pSignalsValidated;
+   ulong               m_pTradesOpened;
+   ulong               m_pSpikeEvents;         // Spike events observed
    bool                m_heartbeatCountersSet; // Counters supplied at least once
 
 public:
                      CDashBridgeHealth();
 
-   void              SetHeartbeatCounters(int scans, int signalsGen, int signalsVal,
-                                          int tradesOpened, int spikeEvents);
+   void              SetHeartbeatCounters(ulong scans, ulong signalsGen, ulong signalsVal,
+                                          ulong tradesOpened, ulong spikeEvents);
 
    // Serialization
    string            BuildHeartbeatJson() const;
@@ -42,8 +42,8 @@ CDashBridgeHealth::CDashBridgeHealth()
 }
 
 // Set heartbeat counter references
-void CDashBridgeHealth::SetHeartbeatCounters(int scans, int signalsGen, int signalsVal,
-                                             int tradesOpened, int spikeEvents)
+void CDashBridgeHealth::SetHeartbeatCounters(ulong scans, ulong signalsGen, ulong signalsVal,
+                                             ulong tradesOpened, ulong spikeEvents)
 {
    m_pScansCount = scans;
    m_pSignalsGenerated = signalsGen;

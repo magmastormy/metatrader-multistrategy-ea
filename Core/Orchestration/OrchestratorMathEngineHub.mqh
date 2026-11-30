@@ -20,11 +20,24 @@
 class COrchestratorMathEngineHub
 {
 private:
+    struct SMicrostructureFeedState
+    {
+        datetime tickTime;
+        ulong tickTimeMsc;
+        double bid;
+        double ask;
+        double volume;
+
+        SMicrostructureFeedState() : tickTime(0), tickTimeMsc(0),
+                                     bid(0.0), ask(0.0), volume(0.0) {}
+    };
+
     CHurstEngine*               m_hurstEngines[];
     COrnsteinUhlenbeckEngine*   m_ouEngines[];
     COrderFlowImbalanceEngine*  m_ofiEngines[];
     CVPINFilter*                m_vpinFilters[];
     string                      m_mathEngineSymbols[];
+    SMicrostructureFeedState   m_microstructureStates[];
     bool                        m_gridHurstBridgeLogged[];
     int                         m_mathEngineCount;
 
@@ -83,6 +96,7 @@ public:
     void Reserve(int maxEngineCount)
     {
         ArrayResize(m_mathEngineSymbols, maxEngineCount);
+        ArrayResize(m_microstructureStates, maxEngineCount);
         ArrayResize(m_hurstEngines, maxEngineCount);
         ArrayResize(m_ouEngines, maxEngineCount);
         ArrayResize(m_ofiEngines, maxEngineCount);
@@ -98,6 +112,7 @@ public:
         for(int i = 0; i < maxEngineCount; i++)
         {
             m_mathEngineSymbols[i] = "";
+            m_microstructureStates[i] = SMicrostructureFeedState();
             m_hurstEngines[i] = NULL;
             m_ouEngines[i] = NULL;
             m_ofiEngines[i] = NULL;
@@ -299,28 +314,58 @@ public:
         }
     }
 
-    // VPIN/OFI tick feed, throttled to one pass per 200 ms by the function-level static.
+    // Chart ticks retain high-resolution sampling; the timer supplies quiet/non-chart symbols.
     void FeedMicrostructure(int managerCount)
     {
         static uint s_lastVpinOfiFeed = 0;
         uint nowMs = EAClockMs();
-        if(nowMs - s_lastVpinOfiFeed >= 200)
-        {
-            for(int i = 0; i < managerCount; i++)
-            {
-                string sym = m_mathEngineSymbols[i];
-                double tickPrice = SymbolInfoDouble(sym, SYMBOL_BID);
-                double tickVolume = (double)SymbolInfoInteger(sym, SYMBOL_VOLUME);
-                double bid = SymbolInfoDouble(sym, SYMBOL_BID);
-                double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
+        if(nowMs - s_lastVpinOfiFeed < 200)
+            return;
 
-                if(m_vpinFilters[i] != NULL)
-                m_vpinFilters[i].OnTick(tickPrice, tickVolume);
-                if(m_ofiEngines[i] != NULL)
-                m_ofiEngines[i].OnTick(tickPrice, tickVolume, bid, ask);
-            }
-            s_lastVpinOfiFeed = nowMs;
+        const int maxTickAgeSeconds = 5;
+        const datetime now = TimeCurrent();
+        int feedCount = MathMin(managerCount, ArraySize(m_mathEngineSymbols));
+        feedCount = MathMin(feedCount, ArraySize(m_microstructureStates));
+
+        for(int i = 0; i < feedCount; i++)
+        {
+            const string sym = m_mathEngineSymbols[i];
+            if(sym == "")
+                continue;
+
+            MqlTick tick;
+            if(!SymbolInfoTick(sym, tick) ||
+               !MathIsValidNumber(tick.bid) || !MathIsValidNumber(tick.ask) ||
+               !MathIsValidNumber(tick.volume) ||
+               tick.bid <= 0.0 || tick.ask <= tick.bid)
+                continue;
+
+            const double tickVolume = (double)tick.volume;
+            const long tickAge = (long)now - (long)tick.time;
+            if(tick.time <= 0 || tick.time_msc > 999 ||
+               tickAge < -maxTickAgeSeconds || tickAge > maxTickAgeSeconds)
+                continue;
+
+            SMicrostructureFeedState previous = m_microstructureStates[i];
+            if(previous.tickTime == tick.time &&
+               previous.tickTimeMsc == tick.time_msc &&
+               previous.bid == tick.bid && previous.ask == tick.ask &&
+               previous.volume == tickVolume)
+                continue;
+
+            previous.tickTime = tick.time;
+            previous.tickTimeMsc = tick.time_msc;
+            previous.bid = tick.bid;
+            previous.ask = tick.ask;
+            previous.volume = tickVolume;
+            m_microstructureStates[i] = previous;
+
+            if(i < ArraySize(m_vpinFilters) && m_vpinFilters[i] != NULL)
+                m_vpinFilters[i].OnTick(tick.bid, tickVolume);
+            if(i < ArraySize(m_ofiEngines) && m_ofiEngines[i] != NULL)
+                m_ofiEngines[i].OnTick(tick.bid, tickVolume, tick.bid, tick.ask);
         }
+        s_lastVpinOfiFeed = nowMs;
     }
 
     // Enterprise manager indices must be resolved against the caller-supplied managerSymbols
@@ -405,6 +450,7 @@ public:
         ArrayResize(m_ofiEngines, 0);
         ArrayResize(m_vpinFilters, 0);
         ArrayResize(m_mathEngineSymbols, 0);
+        ArrayResize(m_microstructureStates, 0);
         ArrayResize(m_gridHurstBridgeLogged, 0);
 
         int batch114Count = ArraySize(m_kalmanEngines);

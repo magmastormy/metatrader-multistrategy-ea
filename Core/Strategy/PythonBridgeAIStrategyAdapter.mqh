@@ -8,13 +8,13 @@
 #include "../../Interfaces/IAIStrategy.mqh"
 #include "../Utils/PythonBridge.mqh"
 #include "../AI/AIFeatureVectorBuilder.mqh"
-#include "../AI/IFeaturePipeline.mqh"
-#include "../AI/FeaturePipelineONNX.mqh"
 
 class CPythonBridgeAIStrategyAdapter : public IAIStrategy
 {
 private:
     CPythonBridge*    m_pythonBridge;
+    void*             m_unifiedRiskManager;
+    bool              m_connected;
     string            m_symbol;
     ENUM_TIMEFRAMES   m_timeframe;
     bool              m_enabled;
@@ -49,8 +49,6 @@ private:
     double m_calibrationRatioThreshold;
     int  m_minDirectionalCount;
 
-    CFeaturePipelineONNX* m_featurePipeline;
-    bool              m_ownsPipeline;
 
     bool IsValidConfidence(const double conf) const
     {
@@ -113,6 +111,8 @@ public:
                                    int familyId = -1)
     {
         m_pythonBridge = pythonBridge;
+        m_unifiedRiskManager = NULL;
+        m_connected = false;
         m_symbol = "";
         m_timeframe = PERIOD_CURRENT;
         m_enabled = true;
@@ -143,17 +143,13 @@ public:
         m_calibrationWindowSize = 20;
         m_calibrationRatioThreshold = 0.70;
         m_minDirectionalCount = 5;
-        m_featurePipeline = NULL;
-        m_ownsPipeline = false;
         ArrayInitialize(m_directionWindow, 0);
     }
 
     virtual ~CPythonBridgeAIStrategyAdapter()
     {
-        if(m_ownsPipeline && m_featurePipeline != NULL)
-        {
-            delete m_featurePipeline;
-        }
+        m_pythonBridge = NULL;
+        m_unifiedRiskManager = NULL;
     }
 
     virtual bool Init(const string symbol,
@@ -164,6 +160,8 @@ public:
     {
         m_symbol = symbol;
         m_timeframe = timeframe;
+        m_unifiedRiskManager = unifiedRiskManagerPtr;
+        m_connected = m_pythonBridge != NULL && m_pythonBridge.IsConnected();
         m_cacheBarTime = 0;
         m_cacheRefreshTick = 0;
         m_lastRefreshAttemptTick = 0;
@@ -172,13 +170,6 @@ public:
         m_cachedSignal = TRADE_SIGNAL_NONE;
         m_cachedConfidence = 0.0;
         m_barCounter = 0;
-
-        // Initialize feature pipeline
-        if(m_featurePipeline == NULL)
-        {
-            m_featurePipeline = new CFeaturePipelineONNX();
-            m_ownsPipeline = true;
-        }
 
         if(m_pythonBridge != NULL && m_pythonBridge.IsInitialized())
         {
@@ -192,26 +183,26 @@ public:
 
     virtual void Deinit(void) override
     {
-        if(m_ownsPipeline && m_featurePipeline != NULL)
-        {
-            delete m_featurePipeline;
-            m_featurePipeline = NULL;
-        }
+        m_connected = false;
+        m_hasCachedSignal = false;
         m_lastDecisionReasonTag = "PYTHON_DEINIT";
     }
 
     // Initialize AI model with symbol/timeframe/risk manager after factory creation
     virtual bool InitializeAI(const string symbol, const ENUM_TIMEFRAMES timeframe, void* unifiedRiskManager) override
     {
-        if(m_pythonBridge != NULL && m_pythonBridge.IsInitialized())
+        m_unifiedRiskManager = unifiedRiskManager;
+        m_connected = m_pythonBridge != NULL && m_pythonBridge.IsConnected();
+        if(m_unifiedRiskManager == NULL || m_pythonBridge == NULL ||
+           !m_pythonBridge.IsInitialized() || m_predictionMode != "ensemble" || m_familyId != -1)
         {
-            m_symbol = symbol;
-            m_timeframe = timeframe;
-            m_lastDecisionReasonTag = "PYTHON_AI_INITIALIZED";
-            return true;
+            m_lastDecisionReasonTag = "PYTHON_AI_INIT_FAILED";
+            return false;
         }
-        m_lastDecisionReasonTag = "PYTHON_AI_INIT_FAILED";
-        return false;
+        m_symbol = symbol;
+        m_timeframe = timeframe;
+        m_lastDecisionReasonTag = "PYTHON_AI_INITIALIZED";
+        return true;
     }
 
     virtual ENUM_TRADE_SIGNAL GetSignal(double &confidence) override
@@ -229,7 +220,7 @@ public:
             PrintFormat("[AI-VOTE][PYTHON] %s | Rolling vote window reset after 24h", m_symbol);
         }
 
-        if(!m_enabled || m_pythonBridge == NULL || !m_pythonBridge.IsInitialized())
+        if(!IsStrategyHealthy())
         {
             m_voteCount++;
             m_noneVotes++;
@@ -314,12 +305,13 @@ public:
 
     virtual bool ValidateParameters(void) override
         {
-            return (m_pythonBridge != NULL && m_pythonBridge.IsInitialized());
+            return (m_pythonBridge != NULL && m_pythonBridge.IsInitialized() &&
+                    m_unifiedRiskManager != NULL && m_predictionMode == "ensemble" && m_familyId == -1);
         }
 
         virtual bool ValidateRiskManagerInjection(void) const override
         {
-            return false; // Default: risk manager not injected
+            return m_unifiedRiskManager != NULL;
         }
 
         virtual bool ShouldBypassTierConfidenceFloor(void) const override
@@ -348,7 +340,8 @@ public:
     virtual bool RequiresTimerCallback(void) const override { return true; }
     virtual void OnTimer(void) override
     {
-        if(!m_enabled || m_pythonBridge == NULL || !m_pythonBridge.IsInitialized() || m_featurePipeline == NULL)
+        m_connected = m_pythonBridge != NULL && m_pythonBridge.IsConnected();
+        if(!m_enabled || !m_connected || m_unifiedRiskManager == NULL)
             return;
 
         uint nowTick = GetTickCount();
@@ -360,16 +353,16 @@ public:
 
         datetime currentBarTime = (m_symbol == "") ? 0 : iTime(m_symbol, m_timeframe, 0);
 
-        // Build features using centralized pipeline
         double features[];
-        if(m_featurePipeline == NULL || !m_featurePipeline.BuildFeatures(m_symbol, m_timeframe, features, 1))
+        if(!CAIFeatureVectorBuilder::BuildPythonFeatureSequence(m_symbol, m_timeframe, features) ||
+           ArraySize(features) != PYTHON_BASE_SEQUENCE_LENGTH * PYTHON_BASE_FEATURE_COUNT)
         {
             m_lastDecisionReasonTag = "PYTHON_FEATURES_UNAVAILABLE";
             m_hasCachedSignal = false;
             return;
         }
 
-        SPythonBridgeResponse response = m_pythonBridge.Predict(features, ArraySize(features), m_predictionMode, m_familyId, m_symbol);
+        SPythonBridgeResponse response = m_pythonBridge.Predict(features, ArraySize(features), m_predictionMode, -1, "");
 
         if(!response.success)
         {
@@ -382,6 +375,14 @@ public:
         double buyProb = response.buy_prob;
         double sellProb = response.sell_prob;
         double holdProb = response.hold_prob;
+
+        if(!IsValidConfidence(buyProb) || !IsValidConfidence(sellProb) || !IsValidConfidence(holdProb) ||
+           MathAbs(buyProb + sellProb + holdProb - 1.0) > 1e-4)
+        {
+            m_lastDecisionReasonTag = "PYTHON_INVALID_PROBABILITIES";
+            m_hasCachedSignal = false;
+            return;
+        }
 
         ENUM_TRADE_SIGNAL signal = TRADE_SIGNAL_NONE;
         double maxProb = holdProb;
@@ -407,7 +408,7 @@ public:
         }
 
         m_cachedSignal = signal;
-        m_cachedConfidence = confidence;
+        m_cachedConfidence = (signal == TRADE_SIGNAL_NONE) ? 0.0 : confidence;
         m_cacheBarTime = currentBarTime;
         m_cacheRefreshTick = GetTickCount();
         m_hasCachedSignal = true;
@@ -446,7 +447,13 @@ public:
 
     virtual bool IsModelHealthy(void) const override
     {
-        return (m_pythonBridge != NULL && m_pythonBridge.IsConnected());
+        return (m_pythonBridge != NULL && m_pythonBridge.IsInitialized() && m_pythonBridge.IsConnected());
+    }
+
+    virtual bool IsStrategyHealthy(void) const override
+    {
+        return m_enabled && m_unifiedRiskManager != NULL && IsModelHealthy() &&
+               m_predictionMode == "ensemble" && m_familyId == -1;
     }
 
     virtual bool IsTraining(void) const override
@@ -518,7 +525,9 @@ public:
     // ICheckpointing
     virtual string GetLastLoadStatus(void) const override
     {
-        return m_pythonBridge != NULL ? "LOADED" : "NOT_INITIALIZED";
+        if(m_pythonBridge == NULL || !m_pythonBridge.IsInitialized())
+            return "NOT_INITIALIZED";
+        return m_pythonBridge.IsConnected() ? "LOADED" : "DISCONNECTED";
     }
 
     // Set Python Bridge reference

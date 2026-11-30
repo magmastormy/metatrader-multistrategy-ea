@@ -72,6 +72,7 @@ private:
 
     CStrategyRegistryState m_registryState;
     ENUM_TIMEFRAMES         m_strategyTimeframes[32];
+    datetime                m_lastStrategyBar[32];
 
     CConsensusEngine       m_consensusEngine;        // consensus core; owns m_lastDecisionContext
 
@@ -121,7 +122,9 @@ public:
 
     void SetValidatorConfig(double intrabarMinQuality, double newBarMinQuality, double hardSpreadCutoff,
                             bool enableOFI, bool enableVPIN,
-                           double baseSpreadATRRatio, double syntheticSpreadATRRatio);
+                           double baseSpreadATRRatio, double syntheticSpreadATRRatio,
+                           double atrCrisisRatioThreshold, double atrCrisisRatioThresholdSynthetic,
+                           double atrCrisisRatioThresholdVolatility, double atrCrisisRatioThresholdDefault);
 
 public:
     CEnterpriseStrategyManager();
@@ -159,9 +162,6 @@ public:
     string GetManagedSymbol() const { return m_infra.GetManagedSymbol(); }
     void   GetLastDecisionContextValue(SConsensusDecisionContext &out) const
            { m_consensusEngine.GetLastDecisionContextValue(out); }
-    int    GetLastCycleSignalsGeneratedValue() const { return m_signalContext.GetLastCycleSignalsGenerated(); }
-    int    GetLastCycleSignalsAfterPipelineValue() const { return m_signalContext.GetLastCycleSignalsAfterPipeline(); }
-    bool   GetLastCycleSignalAfterQuorumValue() const { return m_signalContext.GetLastCycleSignalAfterQuorum(); }
 
     void ResetLastContributorContext()        { m_signalContext.ResetContributorContext(); }
 
@@ -232,6 +232,7 @@ public:
              { return m_roster.GetStrategyConsecutiveLosses(index); }
     ENUM_TIMEFRAMES GetStrategyTimeframe(const int index) const
              { return m_roster.GetStrategyTimeframe(index, m_infra.GetBaseTimeframe()); }
+    ENUM_TIMEFRAMES GetEvaluationTimeframe() const;
     bool     IsManagerInitialized() const        { return m_infra.IsManagerInitialized(); }
     CFourStateRegimeDetector* GetFourStateRegimeDetectorConst() const { return m_infra.GetFourStateRegimeDetector(); }
     bool     IsRegimeDetectorInitialized() const { return m_infra.IsRegimeDetectorInitialized(); }
@@ -396,6 +397,7 @@ public:
                                        ENUM_STRATEGY_ROLE role,
                                        ENUM_STRATEGY_CLUSTER cluster,
                                        bool liveVotingEnabled);
+    void SetLastStrategyBar(const int index, const datetime value);
     
     
     enum ENUM_QUORUM_PROFILE
@@ -421,7 +423,6 @@ public:
                                        string &contributorsCsv) const;
     CUnifiedSignalPipeline* GetPipeline();
     bool GetLastDecisionContext(SConsensusDecisionContext &context) const;
-    void GetLastCycleFunnel(int &signalsGenerated, int &signalsAfterPipeline, bool &signalAfterQuorum) const;
 
 
     void UpdatePerformance(const string strategyName, double netProfit);
@@ -441,6 +442,7 @@ public:
     CChartDrawingManager* GetDrawingManager();
 
     void OnNewBar(const string symbol, ENUM_TIMEFRAMES timeframe);
+    void ProcessDueNewBars(const string symbol);
 
     //--- Manager-owned trade outcome tracking.
     void OnTradeTransaction(const MqlTradeTransaction& trans, const MqlTradeRequest& request, const MqlTradeResult& result);
@@ -477,7 +479,10 @@ CEnterpriseStrategyManager::CEnterpriseStrategyManager()
 
     m_registryState.SetSource(GetPointer(this));
     for(int i = 0; i < 32; i++)
+    {
         m_strategyTimeframes[i] = PERIOD_CURRENT;
+        m_lastStrategyBar[i] = 0;
+    }
 
     m_consensusEngine.SetSource(GetPointer(this));
 
@@ -741,6 +746,8 @@ void CEnterpriseStrategyManager::AppendRegisteredStrategyEntry(IStrategy* strate
     m_roster.AppendRegisteredStrategyEntry(strategy, name, enabled, weight, tier,
                                            resolvedTf, role, cluster,
                                            liveVotingEnabled);
+    if(m_roster.GetStrategyCount() > 0)
+        SetLastStrategyBar(m_roster.GetStrategyCount() - 1, 0);
 }
 
 string CEnterpriseStrategyManager::GetRegisteredStrategyName(const int index) const
@@ -788,6 +795,8 @@ void CEnterpriseStrategyManager::Deinit()
     //--- Strategy teardown, then the roster reset (count + array resize) the destructor omits.
     m_roster.DeleteAllStrategies();
     m_roster.ClearRoster();
+    for(int i = 0; i < 32; i++)
+        m_lastStrategyBar[i] = 0;
 
     //--- Release order: pipeline, ADX handle, regime detector, TF consistency. The injected diagnostics
     //--- and attribution objects belong to EAOrchestrator and are not deleted here.
@@ -801,9 +810,10 @@ bool CEnterpriseStrategyManager::GetLastDecisionContext(SConsensusDecisionContex
     return m_stateReporter.GetLastDecisionContext(context);
 }
 
-void CEnterpriseStrategyManager::GetLastCycleFunnel(int &signalsGenerated, int &signalsAfterPipeline, bool &signalAfterQuorum) const
+void CEnterpriseStrategyManager::SetLastStrategyBar(const int index, const datetime value)
 {
-    m_stateReporter.GetLastCycleFunnel(signalsGenerated, signalsAfterPipeline, signalAfterQuorum);
+    if(index >= 0 && index < 32)
+        m_lastStrategyBar[index] = value;
 }
 
 int CEnterpriseStrategyManager::FindStrategyIndexByName(const string name) const
@@ -844,6 +854,80 @@ bool CEnterpriseStrategyManager::PopPositionAttribution(const ulong positionId, 
 void CEnterpriseStrategyManager::UpdatePerformance(const string strategyName, double netProfit)
 {
     m_performanceHealth.UpdatePerformance(strategyName, netProfit);
+}
+
+ENUM_TIMEFRAMES CEnterpriseStrategyManager::GetEvaluationTimeframe() const
+{
+    const ENUM_TIMEFRAMES baseTimeframe = m_infra.GetBaseTimeframe();
+    ENUM_TIMEFRAMES evaluationTimeframe = PERIOD_CURRENT;
+    int evaluationSeconds = 0;
+
+    const int strategyCount = m_roster.GetStrategyCount();
+    for(int i = 0; i < strategyCount; i++)
+    {
+        if(!m_roster.IsStrategyEnabled(i) || m_roster.GetStrategyPtr(i) == NULL ||
+           !m_roster.IsStrategyLiveVotingEnabled(i))
+            continue;
+
+        ENUM_TIMEFRAMES timeframe = m_roster.GetStrategyTimeframe(i, baseTimeframe);
+        if(timeframe == PERIOD_CURRENT)
+            timeframe = baseTimeframe;
+
+        const int seconds = PeriodSeconds(timeframe);
+        if(seconds <= 0)
+            continue;
+        if(evaluationTimeframe == PERIOD_CURRENT || seconds < evaluationSeconds)
+        {
+            evaluationTimeframe = timeframe;
+            evaluationSeconds = seconds;
+        }
+    }
+
+    return evaluationTimeframe;
+}
+
+void CEnterpriseStrategyManager::ProcessDueNewBars(const string symbol)
+{
+    if(symbol == "" || !m_infra.IsManagerInitialized())
+        return;
+
+    const int strategyCount = m_roster.GetStrategyCount();
+    bool strategyDue[32];
+    ArrayInitialize(strategyDue, false);
+    bool hasDueStrategy = false;
+
+    for(int i = 0; i < strategyCount; i++)
+    {
+        IStrategy* strategy = m_roster.GetStrategyPtr(i);
+        if(strategy == NULL || !m_roster.IsStrategyEnabled(i))
+            continue;
+
+        ENUM_TIMEFRAMES timeframe = m_roster.GetStrategyTimeframe(i, m_infra.GetBaseTimeframe());
+        if(timeframe == PERIOD_CURRENT)
+            timeframe = m_infra.GetBaseTimeframe();
+
+        const datetime barTime = iTime(symbol, timeframe, 0);
+        if(barTime <= 0 || barTime == m_lastStrategyBar[i])
+            continue;
+
+        m_lastStrategyBar[i] = barTime;
+        strategyDue[i] = true;
+        hasDueStrategy = true;
+    }
+
+    if(!hasDueStrategy)
+        return;
+
+    m_lifecycle.PrepareNewBar(symbol, m_infra.GetBaseTimeframe());
+
+    for(int i = 0; i < strategyCount; i++)
+    {
+        if(!strategyDue[i])
+            continue;
+
+        ENUM_TIMEFRAMES timeframe = m_roster.GetStrategyTimeframe(i, m_infra.GetBaseTimeframe());
+        m_lifecycle.OnNewBar(symbol, timeframe, i);
+    }
 }
 
 //--- Called once per symbol per new bar by the orchestrator, gated on its own new-bar check.
@@ -1002,11 +1086,17 @@ void CEnterpriseStrategyManager::SetValidatorConfig(double intrabarMinQuality,
                                                     bool enableOFI,
                                                     bool enableVPIN,
                                                     double baseSpreadATRRatio,
-                                                    double syntheticSpreadATRRatio)
+                                                    double syntheticSpreadATRRatio,
+                                                    double atrCrisisRatioThreshold,
+                                                    double atrCrisisRatioThresholdSynthetic,
+                                                    double atrCrisisRatioThresholdVolatility,
+                                                    double atrCrisisRatioThresholdDefault)
 {
     m_postConsensusValidator.SetValidatorConfig(intrabarMinQuality, newBarMinQuality, hardSpreadCutoff,
                                                 enableOFI, enableVPIN,
-                                                baseSpreadATRRatio, syntheticSpreadATRRatio);
+                                                baseSpreadATRRatio, syntheticSpreadATRRatio,
+                                                atrCrisisRatioThreshold, atrCrisisRatioThresholdSynthetic,
+                                                atrCrisisRatioThresholdVolatility, atrCrisisRatioThresholdDefault);
 }
 
 #endif // ENTERPRISE_STRATEGY_MANAGER_MQH

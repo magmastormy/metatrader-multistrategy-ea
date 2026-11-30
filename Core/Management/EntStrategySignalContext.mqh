@@ -24,11 +24,6 @@ private:
     string   m_lastSignalCluster;
     string   m_lastSignalClusterCode;
 
-    // Last-cycle funnel snapshot (for EA-level heartbeat conversion metrics)
-    int  m_lastCycleSignalsGenerated;
-    int  m_lastCycleSignalsAfterPipeline;
-    bool m_lastCycleSignalAfterQuorum;
-
     ENUM_MARKET_REGIME m_currentMarketRegime;
 
 public:
@@ -55,10 +50,6 @@ public:
                          const string symbolName, const datetime when,
                          const string roleTag, const string clusterTag, const string clusterCodeTag);
 
-    int  GetLastCycleSignalsGenerated() const     { return m_lastCycleSignalsGenerated; }
-    int  GetLastCycleSignalsAfterPipeline() const { return m_lastCycleSignalsAfterPipeline; }
-    bool GetLastCycleSignalAfterQuorum() const    { return m_lastCycleSignalAfterQuorum; }
-
     ENUM_MARKET_REGIME GetCurrentMarketRegime() const { return m_currentMarketRegime; }
     void SetCurrentMarketRegime(const ENUM_MARKET_REGIME regime) { m_currentMarketRegime = regime; }
 };
@@ -70,9 +61,6 @@ CEntStrategySignalContext::CEntStrategySignalContext() :
     m_lastSignalRole(""),
     m_lastSignalCluster(""),
     m_lastSignalClusterCode(""),
-    m_lastCycleSignalsGenerated(0),
-    m_lastCycleSignalsAfterPipeline(0),
-    m_lastCycleSignalAfterQuorum(false),
     m_currentMarketRegime((ENUM_MARKET_REGIME)0)
 {
     ArrayResize(m_lastSignalContributors, 0);

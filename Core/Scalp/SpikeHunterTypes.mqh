@@ -72,6 +72,7 @@ struct SSpikeSymbolState
 
    int      confluenceCount;           // How many layers are triggered
    datetime lastSpikeTradeTime;        // When last spike trade was opened
+   datetime lastSpikeTradeAttemptTime; // When last spike entry was attempted, including rejected attempts
    datetime lastSpikeDetectionTime;    // When spike was last detected (for long-term cooldown)
    bool     inSpikeCooldown;           // Whether this symbol is in cooldown for long-term entries
    datetime lastDiagTime;              // Last time near-miss diagnostic was logged

@@ -374,6 +374,11 @@ public:
         return m_neuralNet.GetLastUncertainty();
     }
 
+    virtual bool IsStrategyHealthy(void) const override
+    {
+        return m_enabled && IsModelHealthy();
+    }
+
     virtual bool IsModelHealthy(void) const override
     {
         return (m_neuralNet != NULL);

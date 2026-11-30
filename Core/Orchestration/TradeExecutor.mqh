@@ -108,6 +108,17 @@ public:
             return result;
         }
 
+        if(m_pendingCount >= m_maxPending)
+        {
+            if(m_riskManager != NULL)
+                m_riskManager.ReleaseVirtualPosition(candidate.virtualReservationOwnerTag);
+            result.reason = "TradeExecutor: pending confirmation queue full";
+            CJsonLogger::LogRiskEvent("TradeExecute", candidate.symbol, "CONFIRMATION_CAPACITY",
+                                      "pending confirmation queue full", 0.0, candidate.lotSize, corrId);
+            CJsonLogger::ClearCorrelationId();
+            return result;
+        }
+
         // Build comment with metadata (includes correlation ID for lineage)
         string comment = BuildExecutionComment(candidate, corrId);
         
@@ -121,16 +132,47 @@ public:
             candidate.takeProfitPips,
             comment,
             0,
-            candidate.intentId
+            candidate.intentId,
+            candidate.riskPercent,
+            candidate.virtualReservationOwnerTag
         );
         
         if(!executed)
         {
-            if(m_riskManager != NULL)
+            STradeExecutionReceipt receipt;
+            m_tradeManager.GetLastExecutionReceipt(receipt);
+            result.retcode = receipt.retcode;
+            if(!m_tradeManager.WasLastSubmissionAttempted() && receipt.note != "")
+                result.reason = receipt.note;
+            else
+                result.reason = GetTradeErrorDescription(receipt.retcode);
+            bool submissionUncertain = m_tradeManager.WasLastSubmissionAttempted() &&
+                                       (receipt.orderTicket > 0 || receipt.accepted ||
+                                        receipt.retcode == 0 || receipt.retcode == TRADE_RETCODE_PLACED ||
+                                        receipt.retcode == TRADE_RETCODE_TIMEOUT ||
+                                        receipt.retcode == TRADE_RETCODE_CONNECTION);
+            if(submissionUncertain)
+            {
+                result.executed = true;
+                result.orderTicket = receipt.orderTicket;
+                result.dealTicket = receipt.dealTicket;
+                result.filledPrice = receipt.averagePrice;
+                result.filledVolume = receipt.filledVolume;
+                result.reason = "Submission requires broker reconciliation";
+                QueueConfirmation(candidate, result);
+                CJsonLogger::LogRiskEvent("TradeExecute", candidate.symbol, "CONFIRMATION_PENDING",
+                                          StringFormat("intent_id=%s order=%I64u retcode=%u",
+                                                       candidate.intentId, receipt.orderTicket, receipt.retcode),
+                                          0.0, candidate.lotSize, corrId);
+                CJsonLogger::ClearCorrelationId();
+                return result;
+            }
+
+            if(!m_tradeManager.WasLastSubmissionAttempted() &&
+               !m_tradeManager.HasAsyncReservationOwner(candidate.virtualReservationOwnerTag) &&
+               m_riskManager != NULL)
                 m_riskManager.ReleaseVirtualPosition(candidate.virtualReservationOwnerTag);
-            result.retcode = m_tradeManager.GetLastRetcode();
-            result.reason = GetTradeErrorDescription(m_tradeManager.GetLastRetcode());
-            CJsonLogger::LogRiskEvent("TradeExecute", candidate.symbol, "EXECUTION_FAILED", 
+            CJsonLogger::LogRiskEvent("TradeExecute", candidate.symbol, "EXECUTION_FAILED",
                 StringFormat("intent_id=%s retcode=%u reason=%s", candidate.intentId, result.retcode, result.reason),
                 0.0, candidate.lotSize, corrId);
             CJsonLogger::ClearCorrelationId();
@@ -146,10 +188,8 @@ public:
         result.filledPrice = receipt.averagePrice;
         result.filledVolume = receipt.filledVolume;
         result.retcode = receipt.retcode;
+        result.confirmed = result.dealTicket > 0 && result.filledVolume > 0.0;
 
-        if(result.dealTicket > 0 && m_riskManager != NULL)
-            m_riskManager.ReleaseVirtualPosition(candidate.virtualReservationOwnerTag);
-        
         // Log trade open via structured JSON logger
         CJsonLogger::LogTradeOpen(candidate.symbol, 
             (candidate.orderType == ORDER_TYPE_BUY) ? "BUY" : "SELL",
@@ -162,68 +202,80 @@ public:
         return result;
     }
     
-    // Check pending confirmations (call from OnTick)
-    void CheckPendingConfirmations()
+    void ResolveJournaledSynchronous()
     {
-        if(m_pendingCount <= 0) return;
-        
-        datetime historyFrom = TimeCurrent() - 300;
-        datetime historyTo = TimeCurrent() + 60;
-        
-        for(int i = m_pendingCount - 1; i >= 0; i--)
-        {
-            if(!m_pendingConfirmations[i].isActive) continue;
-            
-            m_pendingConfirmations[i].checkAttempts++;
-            
-            bool resolved = false;
-            
-            if(HistorySelect(historyFrom, historyTo))
-            {
-                int totalDeals = HistoryDealsTotal();
-                for(int d = 0; d < totalDeals; d++)
-                {
-                    ulong dealTicket = HistoryDealGetTicket(d);
-                    if(dealTicket == 0) continue;
-                    
-                    string dealSymbol = HistoryDealGetString(dealTicket, DEAL_SYMBOL);
-                    if(dealSymbol != m_pendingConfirmations[i].symbol) continue;
-                    
-                    ulong dealOrderTicket = HistoryDealGetInteger(dealTicket, DEAL_ORDER);
-                    if(dealOrderTicket != m_pendingConfirmations[i].orderTicket) continue;
-                    
-                    double dealPrice = HistoryDealGetDouble(dealTicket, DEAL_PRICE);
-                    double dealVolume = HistoryDealGetDouble(dealTicket, DEAL_VOLUME);
-                    ENUM_DEAL_TYPE dealType = (ENUM_DEAL_TYPE)HistoryDealGetInteger(dealTicket, DEAL_TYPE);
-                    
-                    PrintFormat("[EXECUTION-CONFIRMED] %s | order=%I64u | deal=%I64u | price=%.5f | volume=%.2f | type=%s | attempts=%d",
-                                dealSymbol, m_pendingConfirmations[i].orderTicket, dealTicket,
-                                dealPrice, dealVolume, EnumToString(dealType), m_pendingConfirmations[i].checkAttempts);
-                    
-                    RecordAttribution(m_pendingConfirmations[i].candidate, dealTicket, dealPrice, dealVolume);
+        if(m_tradeManager == NULL) return;
 
-                    if(m_riskManager != NULL)
-                        m_riskManager.ReleaseVirtualPosition(m_pendingConfirmations[i].candidate.virtualReservationOwnerTag);
-                    
-                    RecordPositionState(dealTicket, m_pendingConfirmations[i].candidate, dealPrice, dealVolume);
-                    
-                    MapToNeuralNetPrediction(m_pendingConfirmations[i].candidate, dealTicket);
-                    
-                    resolved = true;
+        SAsyncTradeRequest resolvedRequests[];
+        int resolvedCount = m_tradeManager.ConsumeResolvedSynchronous(resolvedRequests);
+        if(resolvedCount <= 0) return;
+
+        for(int j = 0; j < resolvedCount; j++)
+        {
+            if(resolvedRequests[j].executionSource != ASYNC_EXEC_SYNC)
+                continue;
+
+            int pendingIndex = -1;
+            for(int i = 0; i < m_pendingCount; i++)
+            {
+                if(m_pendingConfirmations[i].candidate.virtualReservationOwnerTag == resolvedRequests[j].reservationOwnerTag &&
+                   m_pendingConfirmations[i].symbol == resolvedRequests[j].symbol &&
+                   m_pendingConfirmations[i].orderType == resolvedRequests[j].orderType)
+                {
+                    pendingIndex = i;
                     break;
                 }
             }
-            
-            if(resolved || m_pendingConfirmations[i].checkAttempts >= 5)
+            bool hasBrokerFill = resolvedRequests[j].filledVolume > 0.0 &&
+                                 resolvedRequests[j].executionReceipt.dealTicket > 0;
+            if(pendingIndex < 0)
             {
-                if(!resolved)
+                if(hasBrokerFill)
                 {
-                    PrintFormat("[EXECUTION-TIMEOUT] %s | order=%I64u | attempts=%d | no deal found",
-                                m_pendingConfirmations[i].symbol, m_pendingConfirmations[i].orderTicket,
-                                m_pendingConfirmations[i].checkAttempts);
+                    PrintFormat("[EXECUTION-UNATTRIBUTED] request=%s | deal=%I64u | %s | %s | candidate unavailable after restart; strategy attribution skipped",
+                                resolvedRequests[j].requestId,
+                                resolvedRequests[j].executionReceipt.dealTicket,
+                                resolvedRequests[j].symbol,
+                                EnumToString(resolvedRequests[j].orderType));
                 }
-                
-                RemovePendingAt(i);
+                continue;
+            }
+            if(!hasBrokerFill)
+            {
+                RemovePendingAt(pendingIndex);
+                continue;
+            }
+
+            double filledVolume = resolvedRequests[j].filledVolume;
+            double filledPrice = resolvedRequests[j].filledValue > 0.0
+                                 ? resolvedRequests[j].filledValue / filledVolume
+                                 : resolvedRequests[j].executionReceipt.averagePrice;
+            ulong dealTicket = resolvedRequests[j].executionReceipt.dealTicket;
+            STradeCandidate candidate = m_pendingConfirmations[pendingIndex].candidate;
+
+            RecordAttribution(candidate, dealTicket, filledPrice, filledVolume);
+            RecordPositionState(dealTicket, resolvedRequests[j].ticket, candidate, filledPrice, filledVolume);
+            MapToNeuralNetPrediction(candidate, dealTicket);
+            RemovePendingAt(pendingIndex);
+        }
+    }
+
+    // Check pending confirmations (call from OnTick)
+    void CheckPendingConfirmations()
+    {
+        ResolveJournaledSynchronous();
+        if(m_pendingCount <= 0) return;
+
+        for(int i = m_pendingCount - 1; i >= 0; i--)
+        {
+            if(!m_pendingConfirmations[i].isActive) continue;
+
+            m_pendingConfirmations[i].checkAttempts++;
+            if(m_pendingConfirmations[i].checkAttempts >= 5)
+            {
+                PrintFormat("[EXECUTION-UNRESOLVED] %s | order=%I64u | attempts=%d | ownership retained pending broker reconciliation",
+                            m_pendingConfirmations[i].symbol, m_pendingConfirmations[i].orderTicket,
+                            m_pendingConfirmations[i].checkAttempts);
             }
         }
     }
@@ -232,8 +284,8 @@ public:
     {
         if(m_pendingCount >= m_maxPending)
         {
-            Print("[TRADE-EXECUTOR] WARNING: Pending confirmation queue full, dropping oldest");
-            RemovePendingAt(0);
+            Print("[TRADE-EXECUTOR] Pending confirmation queue full; unresolved ownership retained");
+            return;
         }
         
         int idx = m_pendingCount;
@@ -290,27 +342,21 @@ public:
         );
     }
     
-    void RecordPositionState(ulong dealTicket, const STradeCandidate &candidate, double price, double volume)
+    void RecordPositionState(const ulong dealTicket, const ulong orderTicket,
+                             const STradeCandidate &candidate, const double price,
+                             const double volume)
     {
-        if(m_positionManager == NULL) return;
-        
-        // Find the position ticket
-        ulong positionTicket = 0;
-        if(HistorySelect(TimeCurrent() - 3600, TimeCurrent() + 60))
-        {
-            int totalDeals = HistoryDealsTotal();
-            for(int d = 0; d < totalDeals; d++)
-            {
-                ulong dt = HistoryDealGetTicket(d);
-                if(dt == dealTicket)
-                {
-                    long posId = HistoryDealGetInteger(dt, DEAL_POSITION_ID);
-                    if(posId > 0) positionTicket = (ulong)posId;
-                    break;
-                }
-            }
-        }
-        
+        if(m_positionManager == NULL || dealTicket == 0 || orderTicket == 0 ||
+           !HistoryDealSelect(dealTicket))
+            return;
+
+        ENUM_DEAL_ENTRY entry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(dealTicket, DEAL_ENTRY);
+        if(HistoryDealGetString(dealTicket, DEAL_SYMBOL) != candidate.symbol ||
+           (ulong)HistoryDealGetInteger(dealTicket, DEAL_ORDER) != orderTicket ||
+           (entry != DEAL_ENTRY_IN && entry != DEAL_ENTRY_INOUT))
+            return;
+
+        ulong positionTicket = (ulong)HistoryDealGetInteger(dealTicket, DEAL_POSITION_ID);
         if(positionTicket > 0)
         {
             m_positionManager.RegisterPositionState(

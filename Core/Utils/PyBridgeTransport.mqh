@@ -27,13 +27,14 @@ private:
    int                      m_success_count;   // Successful requests count
    int                      m_error_count;     // Failed requests count
    string                   m_last_error;      // Last error message
+   string                   m_authToken;
 
 public:
                      CPyBridgeTransport();
 
    // Lifecycle
-   void              Configure(const string &endpoint, ENUM_PYTHON_BRIDGE_MODE mode,
-                               int request_timeout_ms);
+   bool              Configure(const string &endpoint, ENUM_PYTHON_BRIDGE_MODE mode,
+                               int request_timeout_ms, const string authToken = "");
    bool              CompleteInitialization();
    void              LogShutdown();
    void              Reset();
@@ -72,37 +73,42 @@ CPyBridgeTransport::CPyBridgeTransport()
    m_success_count = 0;
    m_error_count = 0;
    m_last_error = "";
+   m_authToken = "";
 }
 
 // Apply the connection configuration supplied to Initialize()
-void CPyBridgeTransport::Configure(const string &endpoint, ENUM_PYTHON_BRIDGE_MODE mode,
-                                   int request_timeout_ms)
+bool CPyBridgeTransport::Configure(const string &endpoint, ENUM_PYTHON_BRIDGE_MODE mode,
+                                   int request_timeout_ms, const string authToken)
 {
+   if(StringFind(authToken, "\r") >= 0 || StringFind(authToken, "\n") >= 0)
+   {
+      m_authToken = "";
+      m_state = PYTHON_BRIDGE_ERROR;
+      SetLastError("Python bridge auth token contains invalid header characters");
+      return false;
+   }
    m_endpoint = endpoint;
    m_mode = mode;
    m_request_timeout = request_timeout_ms;
+   m_authToken = authToken;
+   return true;
 }
 
 // Finish initialization: flag, banner logging and initial state
 bool CPyBridgeTransport::CompleteInitialization()
 {
-   m_initialized = true;
-
-   LogBridgeState("Python bridge initialized with endpoint: " + m_endpoint);
-
-   // Attempt initial health check — skip during init to avoid blocking WebRequest
-   // Health check will happen on first timer tick instead
-   if(m_mode != PYTHON_BRIDGE_OFF)
+   if(m_mode == PYTHON_BRIDGE_OFF)
    {
-      m_state = PYTHON_BRIDGE_DISCONNECTED;
-      LogBridgeState("Python bridge initialized (health check deferred to timer)");
-   }
-   else
-   {
+      m_initialized = false;
       m_state = PYTHON_BRIDGE_DISCONNECTED;
       LogBridgeState("Python bridge disabled by configuration");
+      return false;
    }
 
+   m_initialized = true;
+   LogBridgeState("Python bridge initialized with endpoint: " + m_endpoint);
+   m_state = PYTHON_BRIDGE_DISCONNECTED;
+   LogBridgeState("Python bridge initialized (health check deferred to timer)");
    return true;
 }
 
@@ -125,6 +131,7 @@ void CPyBridgeTransport::Reset()
    m_success_count = 0;
    m_error_count = 0;
    m_last_error = "";
+   m_authToken = "";
 }
 
 bool CPyBridgeTransport::SendHttpRequest(const string &method, const string &url,
@@ -134,6 +141,8 @@ bool CPyBridgeTransport::SendHttpRequest(const string &method, const string &url
       return false;
 
    string headers = "Content-Type: application/json\r\n";
+   if(m_authToken != "")
+      headers += "Authorization: Bearer " + m_authToken + "\r\n";
    uchar request_array[];
    uchar response_array[];
    string response_headers;

@@ -1,5 +1,5 @@
 // Read-only telemetry over CEnterpriseStrategyManager: active-strategy counts, the weights JSON the AI
-// adaptation loop reads, and the last-cycle funnel. Reads go through the manager's const accessors only.
+// adaptation loop reads, and consensus decision context. Reads go through const accessors only.
 // Implementation detail of EnterpriseStrategyManager.mqh - included from there, not standalone.
 #ifndef STRATEGY_STATE_REPORTER_MQH
 #define STRATEGY_STATE_REPORTER_MQH
@@ -23,7 +23,6 @@ public:
     static string ConsensusDecisionClassToString(ENUM_CONSENSUS_DECISION_CLASS decisionClass);
     string GetRegisteredStrategyName(const int index) const;
     bool   GetLastDecisionContext(SConsensusDecisionContext &context) const;
-    void   GetLastCycleFunnel(int &signalsGenerated, int &signalsAfterPipeline, bool &signalAfterQuorum) const;
     int    GetRegisteredStrategyCount() const;
 };
 
@@ -82,20 +81,6 @@ bool CStrategyStateReporter::GetLastDecisionContext(SConsensusDecisionContext &c
         return false;
     m_src.GetLastDecisionContextValue(context);
     return (context.signal != TRADE_SIGNAL_NONE);
-}
-
-void CStrategyStateReporter::GetLastCycleFunnel(int &signalsGenerated, int &signalsAfterPipeline, bool &signalAfterQuorum) const
-{
-    if(m_src == NULL)
-    {
-        signalsGenerated = 0;
-        signalsAfterPipeline = 0;
-        signalAfterQuorum = false;
-        return;
-    }
-    signalsGenerated = m_src.GetLastCycleSignalsGeneratedValue();
-    signalsAfterPipeline = m_src.GetLastCycleSignalsAfterPipelineValue();
-    signalAfterQuorum = m_src.GetLastCycleSignalAfterQuorumValue();
 }
 
 int CStrategyStateReporter::GetRegisteredStrategyCount() const

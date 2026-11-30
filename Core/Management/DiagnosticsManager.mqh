@@ -247,7 +247,8 @@ void UpdateCounters(ulong scans, ulong noSignal, ulong validatorReject,
         if(ShouldLogNormal())
         {
             CDiagMgrHeartbeat::EmitModuleHeartbeats(m_compoundingTierManager, m_sessionWeightManager,
-                                                    m_skewStepAnalyzer, m_familyWeightMatrix, corrId);
+                                                    m_skewStepAnalyzer, m_familyWeightMatrix,
+                                                    m_riskManager, corrId);
 
             //--- Warn when an enabled AI adapter stops logging [AI-VOTE]
             if(m_aiEnabled && m_aiVoteTracker.IsTrackingEnabled() && m_symbolCount > 0)
@@ -286,14 +287,16 @@ void UpdateCounters(ulong scans, ulong noSignal, ulong validatorReject,
             ulong windowValidated     = CDiagMgrHeartbeat::WindowDelta(m_hbSignalsValidated, m_prevSignalsValidated);
             ulong windowSent          = CDiagMgrHeartbeat::WindowDelta(m_hbSignalsSent, m_prevSignalsSent);
 
-            double rateValidated     = CDiagMgrHeartbeat::Ratio(windowValidated, windowGenerated);
-            double rateSent          = CDiagMgrHeartbeat::Ratio(windowSent, windowValidated);
             double noSignalRate      = CDiagMgrHeartbeat::Ratio(windowNoSignal, windowScans);
+            string rateValidatedText = CDiagMgrHeartbeat::RatioText(windowValidated, windowGenerated);
+            string rateSentText      = CDiagMgrHeartbeat::RatioText(windowSent, windowValidated);
+            string noSignalRateText  = CDiagMgrHeartbeat::RatioText(windowNoSignal, windowScans);
 
             if(ShouldLogNormal())
             {
                 CDiagMgrHeartbeat::EmitConversionRates(windowScans, windowGenerated,
-                                                       rateValidated, rateSent, noSignalRate, corrId);
+                                                       rateValidatedText, rateSentText,
+                                                       noSignalRateText, corrId);
             }
 
             if(windowScans >= 20 && noSignalRate >= 80.0 &&

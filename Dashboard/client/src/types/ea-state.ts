@@ -106,7 +106,7 @@ export interface EAAI {
   onnx: EAAIAdapter;
   ensemble: EAAIAdapter;
   transformer: EAAIAdapter;
-  nn: EAAIAdapter;
+  nn?: EAAIAdapter;
   neural_net?: EAAINeuralNet;
   regime?: EAAIRegime;
   meta_labeler?: EAAIMetaLabeler;
@@ -128,8 +128,7 @@ export type EAScalp =
       active: boolean;
       open_positions: number;
       max_positions: number;
-      total_entries: number;
-      total_rejections: number;
+      pending_async?: number;
     };
 
 export interface EAHeartbeat {
@@ -137,7 +136,7 @@ export interface EAHeartbeat {
   signals_generated: number;
   signals_validated: number;
   trades_opened: number;
-  shadow_trades: number;
+  shadow_trades?: number;
   spike_events: number;
 }
 
@@ -151,6 +150,7 @@ export interface EAPythonBridge {
 
 export interface EAState {
   timestamp: string;
+  received_at?: string;
   account: EAAccount;
   positions: EAPosition[];
   risk: EARisk;
@@ -175,3 +175,27 @@ export interface WSMessage {
   type: 'state' | 'log' | 'trade' | 'alert';
   data: unknown;
 }
+
+/* ---------- feed passed from App to views ---------- */
+export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'reconnecting' | 'error';
+
+export interface AlertEntry {
+  id: number;
+  timestamp: string;
+  message: string;
+  severity: 'info' | 'warning' | 'error';
+}
+
+export interface EAFeed {
+  state: EAState | null;
+  logs: LogEntry[];
+  alerts: AlertEntry[];
+  isConnected: boolean;
+  isStateFresh: boolean;
+  connectionStatus: ConnectionStatus;
+  reconnect: () => void;
+}
+
+export interface EquityPoint { time: string; equity: number; balance: number }
+export interface ConfPoint { time: string; confidence: number; conformal: number }
+export interface EAHistory { equity: EquityPoint[]; conf: ConfPoint[] }

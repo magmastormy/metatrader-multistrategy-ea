@@ -17,7 +17,7 @@
 #define FMT_FAMILY_WEIGHT_MATRIX "[FAMILY-WEIGHT-MATRIX] %s"
 #define FMT_PYTHON_BRIDGE_DASHBOARD "[PYTHON-BRIDGE-DASHBOARD] %s"
 
-#define FMT_CONVERSION_RATES "[CONVERSION-RATES] window_scans=%I64u | generated=%I64u | validated=%.1f%% | sent=%.1f%% | no_signal=%.1f%%"
+#define FMT_CONVERSION_RATES "[CONVERSION-RATES] window_scans=%I64u | generated=%I64u | validated=%s | sent=%s | no_signal=%s"
 
 #define FMT_NO_SIGNAL_ALERT "[NO-SIGNAL-ALERT] window_scans=%I64u | no_signal=%I64u (%.1f%%)"
 

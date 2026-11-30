@@ -21,17 +21,14 @@ public:
 
     void SetSource(CEnterpriseStrategyManager* src) { m_src = src; }
 
-    void OnNewBar(const string symbol, ENUM_TIMEFRAMES timeframe);
+    void PrepareNewBar(const string symbol, ENUM_TIMEFRAMES timeframe);
+    void OnNewBar(const string symbol, ENUM_TIMEFRAMES timeframe, const int strategyIndex = -1);
 };
 
-// Must be called from main EA on each new bar
-void CStrategyLifecycle::OnNewBar(const string symbol, ENUM_TIMEFRAMES timeframe)
+// Shared maintenance runs once before one or more scoped strategy callbacks.
+void CStrategyLifecycle::PrepareNewBar(const string symbol, ENUM_TIMEFRAMES timeframe)
 {
     if(m_src == NULL)
-        return;
-
-    const int strategyCount = m_src.GetStrategyCount();
-    if(!m_src.IsManagerInitialized() || strategyCount == 0)
         return;
 
     CChartDrawingManager* drawingManager = m_src.GetDrawingManager();
@@ -48,6 +45,31 @@ void CStrategyLifecycle::OnNewBar(const string symbol, ENUM_TIMEFRAMES timeframe
     {
         regimeDetector.Update();
     }
+}
+
+// Must be called from main EA on each new bar
+void CStrategyLifecycle::OnNewBar(const string symbol, ENUM_TIMEFRAMES timeframe, const int strategyIndex)
+{
+    if(m_src == NULL)
+        return;
+
+    const int strategyCount = m_src.GetStrategyCount();
+    if(!m_src.IsManagerInitialized() || strategyCount == 0)
+        return;
+
+    if(strategyIndex >= 0)
+    {
+        IStrategy* strategy = m_src.GetStrategyPtr(strategyIndex);
+        if(strategy == NULL)
+            return;
+        ENUM_TIMEFRAMES strategyTimeframe = m_src.GetStrategyTimeframe(strategyIndex);
+        if(strategyTimeframe == PERIOD_CURRENT)
+            strategyTimeframe = timeframe;
+        strategy.OnNewBar(symbol, strategyTimeframe);
+        return;
+    }
+
+    PrepareNewBar(symbol, timeframe);
 
     for(int i = 0; i < strategyCount; i++)
     {
@@ -57,7 +79,10 @@ void CStrategyLifecycle::OnNewBar(const string symbol, ENUM_TIMEFRAMES timeframe
 
         if(m_src.IsStrategyEnabled(i))
         {
-            strategy.OnNewBar(symbol, m_src.GetStrategyTimeframe(i));
+            ENUM_TIMEFRAMES strategyTimeframe = m_src.GetStrategyTimeframe(i);
+            if(strategyTimeframe == PERIOD_CURRENT)
+                strategyTimeframe = timeframe;
+            strategy.OnNewBar(symbol, strategyTimeframe);
         }
         else
         {

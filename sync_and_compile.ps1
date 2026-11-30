@@ -354,6 +354,17 @@ foreach ($srcFile in $projectMq5Files) {
     }
 }
 
+$exporterResult = $results | Where-Object { $_.File -eq "TrainingDataExporter.mq5" } | Select-Object -Last 1
+if($null -ne $exporterResult -and $exporterResult.Errors -eq 0) {
+    $exporterBinary = Join-Path $EADst "TrainingDataExporter.ex5"
+    $exporterStartup = Join-Path $MQL5Dir "Scripts\TrainingDataExporter.ex5"
+    if(Test-Path $exporterBinary) {
+        $null = New-Item -ItemType Directory -Path (Split-Path $exporterStartup) -Force
+        Copy-Item $exporterBinary $exporterStartup -Force
+        Write-Host "[DEPLOY] TrainingDataExporter.ex5 -> $exporterStartup" -ForegroundColor Green
+    }
+}
+
 # --- Final summary ---
 Write-Host ""
 Write-Host "=== COMPILE SUMMARY ===" -ForegroundColor White

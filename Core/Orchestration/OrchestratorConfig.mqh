@@ -136,6 +136,7 @@ struct SOrchestratorConfig
     bool    enablePythonBridgeAI;
     ENUM_PYTHON_BRIDGE_MODE pythonBridgeMode;
     string  pythonBridgeEndpoint;
+    string  pythonBridgeAuthToken;
     int     pythonBridgeRequestTimeoutMs;
     int     pythonBridgeHeartbeatTimeoutSec;
     int     pythonBridgeMaxReconnectAttempts;
@@ -478,6 +479,7 @@ struct SOrchestratorConfig
         enableOnnxAI = false;
         pythonBridgeMode = PYTHON_BRIDGE_OFF;
         pythonBridgeEndpoint = "http://127.0.0.1:8000";
+        pythonBridgeAuthToken = "";
         pythonBridgeRequestTimeoutMs = 2000;
         pythonBridgeHeartbeatTimeoutSec = 30;
         pythonBridgeMaxReconnectAttempts = 5;
@@ -533,9 +535,9 @@ struct SOrchestratorConfig
         candlestickIntrabarTimeframe = PERIOD_M5;
         maxSignalEvaluationsPerCycle = 8;
         readinessReuseTtlSeconds = 60;
-        enableNNOnlineTraining = true;
+        enableNNOnlineTraining = false;
         enableNNWeightMutation = false;
-        enableNNPseudoLabeling = true;
+        enableNNPseudoLabeling = false;
         nnPseudoLabelBarsAhead = 10;
         nnSampleIntervalSeconds = 15;
         nnCheckpointEveryLabeled = 3;

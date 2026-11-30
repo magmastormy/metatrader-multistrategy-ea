@@ -378,13 +378,36 @@ double CPositionSizer::CalculatePositionSizeWithMode(const string symbol, double
 
     double CPositionSizer::CalculatePositionSizeWithRisk(const string symbol, double stopLossPips, double riskPercent, double confidence)
     {
-        if(riskPercent <= 0.0)
-            riskPercent = m_params.riskPercent;
+        if(!MathIsValidNumber(riskPercent) || riskPercent <= 0.0)
+            return 0.0;
 
         double oldRiskPercent = m_params.riskPercent;
         m_params.riskPercent = riskPercent;
         double size = CalculatePositionSize(symbol, stopLossPips, confidence);
         m_params.riskPercent = oldRiskPercent;
+        if(size <= 0.0)
+            return 0.0;
+
+        double riskPerLot = CalculateRiskPerLot(symbol, stopLossPips);
+        double riskDenominator = GetRiskDenominator();
+        if(riskPerLot <= 0.0 || riskDenominator <= 0.0)
+            return 0.0;
+
+        double maxLotByRisk = (riskDenominator * (riskPercent / 100.0)) / riskPerLot;
+        if(size > maxLotByRisk)
+        {
+            size = NormalizeVolume(symbol, maxLotByRisk);
+            PrintFormat("[RISK-SIZE-CAP] %s | modifier-sized lot capped to %.4f at %.2f%% risk",
+                        symbol, size, riskPercent);
+        }
+
+        if(!ValidatePositionSize(symbol, size, stopLossPips))
+            return 0.0;
+
+        double finalRiskPct = ((size * riskPerLot) / riskDenominator) * 100.0;
+        if(finalRiskPct > riskPercent + 1e-9)
+            return 0.0;
+
         return size;
     }
 
@@ -402,11 +425,13 @@ double CPositionSizer::CalculatePositionSizeWithMode(const string symbol, double
         double marginPerLot = 0.0;
         double priceForMargin = (orderType == ORDER_TYPE_BUY) ? SymbolInfoDouble(symbol, SYMBOL_ASK) : SymbolInfoDouble(symbol, SYMBOL_BID);
 
-        if(OrderCalcMargin(orderType, symbol, 1.0, priceForMargin, marginPerLot) && marginPerLot > 0.0)
-        {
-            double maxLotByMargin = freeMargin / (marginPerLot * 1.5);
-            maxLotByBudget = MathMin(maxLotByBudget, maxLotByMargin);
-        }
+        if(!OrderCalcMargin(orderType, symbol, 1.0, priceForMargin, marginPerLot) ||
+           !MathIsValidNumber(marginPerLot) || marginPerLot <= 0.0 ||
+           !MathIsValidNumber(freeMargin) || freeMargin <= 0.0)
+            return 0.0;
+
+        double maxLotByMargin = freeMargin / (marginPerLot * 1.5);
+        maxLotByBudget = MathMin(maxLotByBudget, maxLotByMargin);
 
         double symbolMaxVolume = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
         if(symbolMaxVolume > 0.0)
@@ -683,49 +708,45 @@ double CPositionSizer::GetRiskDenominator(void)
 // Money-risked per 1.0 lot for a stop distance in pips
 double CPositionSizer::CalculateRiskPerLot(const string symbolParam, const double stopLossPips)
 {
-    if(symbolParam == "" || stopLossPips <= 0.0) {
+    if(symbolParam == "" || !MathIsValidNumber(stopLossPips) || stopLossPips <= 0.0) {
         return 0.0;
     }
 
-    double tickValue = SymbolInfoDouble(symbolParam, SYMBOL_TRADE_TICK_VALUE);
-    double tickSize = SymbolInfoDouble(symbolParam, SYMBOL_TRADE_TICK_SIZE);
+    double probeVolume = SymbolInfoDouble(symbolParam, SYMBOL_VOLUME_MIN);
     double point = SymbolInfoDouble(symbolParam, SYMBOL_POINT);
-    string profitCurrency = SymbolInfoString(symbolParam, SYMBOL_CURRENCY_PROFIT);
-    string accountCurrency = AccountInfoString(ACCOUNT_CURRENCY);
+    double ask = SymbolInfoDouble(symbolParam, SYMBOL_ASK);
+    double bid = SymbolInfoDouble(symbolParam, SYMBOL_BID);
 
-    if(tickValue <= 0.0 || tickSize <= 0.0 || point <= 0.0) {
+    if(!MathIsValidNumber(probeVolume) || probeVolume <= 0.0 ||
+       !MathIsValidNumber(point) || point <= 0.0 ||
+       !MathIsValidNumber(ask) || !MathIsValidNumber(bid) ||
+       ask <= 0.0 || bid <= 0.0 || ask < bid) {
         return -1.0;
     }
 
-    // pips*point is the convention everywhere (CTradeMgrPricing::CalculateStops places stops that way and URM risk
-    // math reads them the same way); the old pips*point*10.0 pip-vs-point mistake made per-lot risk 10x high, so
-    // FIXED_RISK traded about 1/10 of the configured risk.
     double slDistancePrice = stopLossPips * point;
-    double slTicks = slDistancePrice / tickSize;
-
-    double riskPerLot = slTicks * tickValue;
-
-    // Reprice into the account currency when the symbol pays out in another one
-    if(profitCurrency != accountCurrency)
-    {
-        string directPair = profitCurrency + accountCurrency;
-        if(SymbolInfoInteger(directPair, SYMBOL_SELECT))
-        {
-            double rate = SymbolInfoDouble(directPair, SYMBOL_BID);
-            if(rate > 0.0)
-                riskPerLot *= rate;
-        }
-        else
-        {
-            string inversePair = accountCurrency + profitCurrency;
-            if(SymbolInfoInteger(inversePair, SYMBOL_SELECT))
-            {
-                double rate = SymbolInfoDouble(inversePair, SYMBOL_BID);
-                if(rate > 0.0)
-                    riskPerLot /= rate;
-            }
-        }
+    if(!MathIsValidNumber(slDistancePrice) || slDistancePrice <= 0.0 || ask <= slDistancePrice) {
+        return -1.0;
     }
+
+    // pips*point is the convention used by stop placement and the shared risk manager.
+    double buyStopProfit = 0.0;
+    double sellStopProfit = 0.0;
+    bool buyMeasured = OrderCalcProfit(ORDER_TYPE_BUY, symbolParam, probeVolume,
+                                       ask, ask - slDistancePrice, buyStopProfit);
+    bool sellMeasured = OrderCalcProfit(ORDER_TYPE_SELL, symbolParam, probeVolume,
+                                        bid, bid + slDistancePrice, sellStopProfit);
+
+    if(!buyMeasured || !sellMeasured ||
+       !MathIsValidNumber(buyStopProfit) || !MathIsValidNumber(sellStopProfit) ||
+       buyStopProfit >= 0.0 || sellStopProfit >= 0.0) {
+        return -1.0;
+    }
+
+    double measuredLoss = MathMax(-buyStopProfit, -sellStopProfit);
+    double riskPerLot = measuredLoss / probeVolume;
+    if(!MathIsValidNumber(riskPerLot) || riskPerLot <= 0.0)
+        return -1.0;
 
     return riskPerLot;
 }

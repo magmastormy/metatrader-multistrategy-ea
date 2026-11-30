@@ -61,6 +61,7 @@ struct SScalpPendingAsync
    datetime submitTime;       // Broker-history lower bound for reconciliation
    uint     sendTimestampMs;  // GetTickCount at send time
    double   riskReservedPct;  // Exact scalp budget consumed for this order
+   string   reservationOwnerTag;
    bool     confirmed;        // Whether deal was confirmed
    bool     expired;          // Whether order expired
    ulong    representedPositionTicket;
@@ -79,6 +80,7 @@ struct SScalpPendingAsync
       submitTime      = 0;
       sendTimestampMs = 0;
       riskReservedPct = 0.0;
+      reservationOwnerTag = "";
       confirmed       = false;
       expired         = false;
       representedPositionTicket = 0;
@@ -102,6 +104,7 @@ struct SScalpReservedBudgetLedger
    uint     sendTimestampMs;    // GetTickCount at send time
    uint     quarantinedAtMs;    // GetTickCount when moved to the ledger
    double   riskReservedPct;    // risk budget reserved for this ticket
+   string   reservationOwnerTag;
    bool     confirmed;          // At least one fill event was registered
    bool     released;           // budget already released
    ulong    representedPositionTicket;
@@ -120,6 +123,7 @@ struct SScalpReservedBudgetLedger
       sendTimestampMs = 0;
       quarantinedAtMs = 0;
       riskReservedPct = 0.0;
+      reservationOwnerTag = "";
       confirmed       = false;
       released        = false;
       representedPositionTicket = 0;

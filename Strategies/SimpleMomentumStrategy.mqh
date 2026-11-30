@@ -768,15 +768,14 @@ public:
             if(!CSignalGuards::IsSignalTradable(currentPrice, slPrice, tpPrice, spreadPrice))
                 return RejectSignal("MOMENTUM_NOT_TRADABLE");
 
-            // CalculateSize clamps to SYMBOL_VOLUME_MAX and applies margin checks
-            double calculatedLot = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_MIN);
-                            if(m_positionSizer != NULL)
-                            {
-                                SPositionSizingParams sizerParams = m_positionSizer.GetParameters();
-                                calculatedLot = m_positionSizer.CalculatePositionSizeWithRisk(m_symbol, slPips, sizerParams.riskPercent, confidence);
-                                if(calculatedLot <= 0.0)
-                                    calculatedLot = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_MIN);  // broker minimum lot
-                            }
+            double calculatedLot = 0.0;
+            if(m_positionSizer != NULL)
+            {
+                SPositionSizingParams sizerParams = m_positionSizer.GetParameters();
+                calculatedLot = m_positionSizer.CalculatePositionSizeWithRisk(m_symbol, slPips, sizerParams.riskPercent, confidence);
+            }
+            if(calculatedLot <= 0.0)
+                return RejectSignal("MOMENTUM_SIZING_FAILED");
 
             STradeValidationRequest request;
             request.symbol = m_symbol;

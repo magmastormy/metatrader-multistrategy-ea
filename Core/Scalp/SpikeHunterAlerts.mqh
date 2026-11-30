@@ -43,9 +43,9 @@ public:
          return;
       }
 
+      m_lastPushAlertTick = now;
       if(SendNotification(message))
       {
-         m_lastPushAlertTick = now;
          m_pushAlertCount++;
          PrintFormat("[SPIKE-HUNT-ALERT] Push notification sent: %s", message);
       }

@@ -44,13 +44,27 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
+import re
 import sys
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
 
 FEATURE_VECTOR_SIZE = 70
+
+
+def artifact_path(out_dir: Path, symbol: str) -> Path:
+    if not isinstance(symbol, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.-]*", symbol):
+        raise ValueError(f"unsafe symbol for artifact path: {symbol!r}")
+    safe_name = symbol.replace(" ", "_")
+    root = out_dir.resolve()
+    path = (root / f"{safe_name}_15_vol.csv").resolve()
+    if path.parent != root:
+        raise ValueError(f"artifact path escapes output directory: {symbol!r}")
+    return path
 
 
 def load_rows(path: str, wanted: str):
@@ -262,27 +276,32 @@ def main() -> int:
         conf_acc = float((pred[conf_mask] == y_te[conf_mask]).mean()) if conf_mask.any() else 0.0
         coverage = float(conf_mask.mean())
 
-        path = out_dir / f"{symbol.replace(' ', '_')}_15_vol.csv"
-        write_csv(path, artifact)
-        artifact = read_csv(path)  # verify the file, not the in-memory dict
-        raw = score_python(artifact, x_te)
-        got = 1.0 / (1.0 + np.exp(-raw))
-        max_err = float(np.max(np.abs(got - proba)))
-        if max_err > 2e-6:
-            print(f"[refuse] {symbol}: CSV artifact disagrees with sklearn (max {max_err:.3e})")
-            path.unlink(missing_ok=True)
-            continue
-        wrote = (acc - baseline) >= args.min_gain
+        path = artifact_path(out_dir, symbol)
+        descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        os.close(descriptor)
+        staged = Path(temporary_name)
+        try:
+            write_csv(staged, artifact)
+            staged_artifact = read_csv(staged)
+            staged_raw = score_python(staged_artifact, x_te)
+            staged_got = 1.0 / (1.0 + np.exp(-staged_raw))
+            max_err = float(np.max(np.abs(staged_got - proba)))
+            if max_err > 2e-6:
+                print(f"[refuse] {symbol}: CSV artifact disagrees with sklearn (max {max_err:.3e})")
+                continue
+            wrote = (acc - baseline) >= args.min_gain
+            artifact_bytes = staged.stat().st_size
+            if wrote:
+                staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
         summary.append((symbol, len(y), acc, baseline, conf_acc, coverage, wrote,
-                        path.name, path.stat().st_size))
-
+                        path.name if wrote else "", artifact_bytes if wrote else 0))
         print(f"[{symbol}] rows={len(y)} trees={best_k} testAcc={acc:.4f} baseline={baseline:.4f} "
               f"edge={acc - baseline:+.4f} confAcc={conf_acc:.4f} coverage={coverage:.3f} "
               f"roundtrip=ok({max_err:.1e}) wrote={wrote}")
         if wrote:
             print(f"    -> {path}")
-        else:
-            path.unlink(missing_ok=True)
 
     report = out_dir / "vol_model_report.csv"
     with report.open("w", newline="", encoding="utf-8") as handle:

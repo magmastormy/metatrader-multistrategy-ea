@@ -24,7 +24,12 @@ from simulator import simulate, compute_atr
 
 def make_windows(n, train_bars, test_bars, step=None):
     """Return list of (is_start, is_end, oos_start, oos_end) index tuples."""
-    step = step or test_bars
+    if any(not isinstance(value, int) or isinstance(value, bool) or value <= 0
+           for value in (train_bars, test_bars)):
+        raise ValueError("train_bars and test_bars must be positive integers")
+    step = test_bars if step is None else step
+    if not isinstance(step, int) or isinstance(step, bool) or step <= 0:
+        raise ValueError("step must be a positive integer")
     windows = []
     i = 0
     while i + train_bars + test_bars <= n:

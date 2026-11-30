@@ -2,7 +2,7 @@
 
 import os
 
-# Shared secret for EA write/control routes. Empty = auth disabled (local dev).
+# Shared secret for dashboard HTTP and WebSocket access. Empty = local development only.
 API_TOKEN = os.environ.get("EA_DASHBOARD_TOKEN", "")
 
 # Server settings
@@ -26,3 +26,5 @@ ALERT_BUFFER_SIZE = 50
 # Log tailer settings
 LOG_DIR = ""                 # Empty = auto-detect from MT5 terminal
 LOG_POLL_INTERVAL = 0.5      # Fallback polling interval (seconds)
+MAX_STATE_BODY_BYTES = 1_000_000
+WS_SEND_TIMEOUT_SECONDS = 1.0

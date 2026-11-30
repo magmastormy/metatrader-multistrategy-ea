@@ -61,27 +61,35 @@ double CConsensusWeightingConfig::LoadAIBaseWeight(const int index)
     if(index < 0 || index >= ArraySize(m_aiBaseWeights) || index >= ArraySize(m_aiBaseWeightTime))
         return (index >= 0 && index < ArraySize(m_aiBaseWeights)) ? m_aiBaseWeights[index] : 0.0;
 
-    if(m_aiBaseWeights[index] >= 0.0)
-        return m_aiBaseWeights[index];
-
-    // Hash-based key avoids 63-char truncation collisions: hash of symbol+name.
+    // Versioned keys keep legacy zero-initialized baselines from becoming operator authority.
     string rawKey = m_src.GetManagedSymbol() + "|" + m_src.GetStrategyName(index);
     int hash = 5381;
     for(int ci = 0; ci < StringLen(rawKey); ci++)
         hash = ((hash << 5) + hash) + (int)StringGetCharacter(rawKey, ci);
-    string key = StringFormat("AIBW_%d", hash);
+    string key = StringFormat("AIBW2_%d", hash);
+    string timeKey = StringFormat("AIBWT2_%d", hash);
     datetime now = TimeCurrent();
+    double currentWeight = m_src.GetStrategyWeight(index);
+    double baseWeight = currentWeight;
 
-    // Decay: baseline drifts toward the current weight over AI_WEIGHT_TAU seconds.
-    double baseWeight = GlobalVariableGet(key);
-    if(m_aiBaseWeightTime[index] > 0)
+    if(!GlobalVariableCheck(key) || !GlobalVariableCheck(timeKey))
     {
-        double dt = now - (double)m_aiBaseWeightTime[index];
-        if(dt > 0)
+        baseWeight = currentWeight;
+        GlobalVariableSet(key, baseWeight);
+        GlobalVariableSet(timeKey, (double)now);
+    }
+    else
+    {
+        baseWeight = GlobalVariableGet(key);
+        datetime evidenceTime = (datetime)GlobalVariableGet(timeKey);
+        double dt = now - (double)evidenceTime;
+        if(dt > 0.0)
         {
             double decay = MathExp(-dt / AI_WEIGHT_TAU);
-            baseWeight = baseWeight * decay + m_src.GetStrategyWeight(index) * (1.0 - decay);
+            baseWeight = baseWeight * decay + currentWeight * (1.0 - decay);
         }
+        GlobalVariableSet(key, baseWeight);
+        GlobalVariableSet(timeKey, (double)now);
     }
     m_aiBaseWeightTime[index] = now;
     m_aiBaseWeights[index] = baseWeight;

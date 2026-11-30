@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 interface AnimatedCounterProps {
   value: number;
@@ -15,8 +15,8 @@ export default function AnimatedCounter({
   suffix = '',
   className = '',
 }: AnimatedCounterProps) {
-  const displayRef = useRef<HTMLSpanElement>(null);
-  const startRef = useRef(0);
+  const [text, setText] = useState(() => `${prefix}${value.toFixed(decimals)}${suffix}`);
+  const startRef = useRef(value);
   const rafRef = useRef<number>(0);
 
   useEffect(() => {
@@ -31,9 +31,7 @@ export default function AnimatedCounter({
       const eased = 1 - Math.pow(1 - progress, 3);
       const current = start + (end - start) * eased;
 
-      if (displayRef.current) {
-        displayRef.current.textContent = `${prefix}${current.toFixed(decimals)}${suffix}`;
-      }
+      setText(`${prefix}${current.toFixed(decimals)}${suffix}`);
 
       if (progress < 1) {
         rafRef.current = requestAnimationFrame(animate);
@@ -47,8 +45,8 @@ export default function AnimatedCounter({
   }, [value, decimals, prefix, suffix]);
 
   return (
-    <span ref={displayRef} className={`tabular-nums ${className}`}>
-      {prefix}{startRef.current.toFixed(decimals)}{suffix}
+    <span className={`tabular-nums ${className}`}>
+      {text}
     </span>
   );
 }

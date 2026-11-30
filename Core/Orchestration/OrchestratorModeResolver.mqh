@@ -33,10 +33,25 @@ public:
         ENUM_EA_MODE effectiveMode = configuredMode;
         string reason = "";
 
-        if((configuredMode == EA_MODE_AI_ONLY || configuredMode == EA_MODE_INDICATOR_FILTERED) && activeAI <= 0)
+        if(configuredMode == EA_MODE_AI_ONLY && activeAI <= 0)
         {
-            effectiveMode = EA_MODE_INDICATOR_ONLY;
-            reason = "no_active_ai_voters";
+            if(activeIndicators > 0)
+            {
+                effectiveMode = EA_MODE_INDICATOR_ONLY;
+                reason = "no_active_ai_voters";
+            }
+            else
+                reason = "no_live_strategy_voters";
+        }
+        else if(configuredMode == EA_MODE_INDICATOR_FILTERED && activeAI <= 0)
+        {
+            if(activeIndicators > 0)
+            {
+                effectiveMode = EA_MODE_INDICATOR_ONLY;
+                reason = "no_active_ai_voters";
+            }
+            else
+                reason = "no_live_strategy_voters";
         }
         else if((configuredMode == EA_MODE_INDICATOR_ONLY || configuredMode == EA_MODE_AI_ASSISTED) && activeIndicators <= 0 && activeAI > 0)
         {

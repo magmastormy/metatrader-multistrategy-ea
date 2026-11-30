@@ -16,6 +16,7 @@ class CDashBridgeTransport
 {
 private:
    string              m_endpoint;          // Server endpoint (http://host:port)
+   string              m_apiKey;
    bool                m_enabled;           // Whether dashboard push is enabled
    int                 m_pushInterval;      // Push interval in seconds
    int                 m_requestTimeout;
@@ -45,7 +46,8 @@ public:
    // Lifecycle
    bool              Initialize(const string &endpoint, bool enabled = true,
                                  int pushIntervalSec = 5,
-                                int requestTimeoutMs = 1000, int pushTimeoutMs = 5000);
+                                int requestTimeoutMs = 1000, int pushTimeoutMs = 5000,
+                                const string apiKey = "");
    void              Shutdown();
 
    // Operations — BeginPush() must succeed before the payload is built so
@@ -68,6 +70,7 @@ public:
 CDashBridgeTransport::CDashBridgeTransport()
 {
    m_endpoint = "http://127.0.0.1:8765";
+   m_apiKey = "";
    m_enabled = true;
    m_pushInterval = 5;
    m_requestTimeout = 1000;
@@ -87,8 +90,16 @@ CDashBridgeTransport::CDashBridgeTransport()
 
 bool CDashBridgeTransport::Initialize(const string &endpoint, bool enabled,
                                       int pushIntervalSec,
-                                      int requestTimeoutMs, int pushTimeoutMs)
+                                      int requestTimeoutMs, int pushTimeoutMs,
+                                      const string apiKey)
 {
+   if(StringFind(apiKey, "\r") >= 0 || StringFind(apiKey, "\n") >= 0)
+   {
+      m_enabled = false;
+      LogState("Dashboard API key contains invalid header characters", true);
+      return false;
+   }
+   m_apiKey = apiKey;
    m_endpoint = endpoint;
    m_enabled = enabled;
    m_pushInterval = pushIntervalSec;
@@ -166,6 +177,8 @@ bool CDashBridgeTransport::SendHttpRequest(const string &method, const string &u
       return false;
 
    string headers = "Content-Type: application/json\r\n";
+   if(m_apiKey != "")
+      headers += "Authorization: Bearer " + m_apiKey + "\r\n";
    uchar request_array[];
    uchar response_array[];
    string response_headers;
@@ -228,10 +241,6 @@ bool CDashBridgeTransport::FinishPush(const string &json)
    string stateUrl = m_endpoint + "/state";
 
     m_pushCount++;
-
-    // Debug: log first 200 chars of JSON
-    if(m_pushCount <= 3)
-        PrintFormat("[DASHBOARD-BRIDGE] Push #%d JSON preview: %s", m_pushCount, StringSubstr(json, 0, 200));
 
     // While the server has never answered, use a short timeout: a 5 s connect attempt on a dead
     // endpoint stalls the same loop that scans for entries, and it is what leaves a WebRequest in

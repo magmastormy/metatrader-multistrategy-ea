@@ -422,6 +422,11 @@ public:
         return 1.0 - m_cachedConfidence;
     }
 
+    virtual bool IsStrategyHealthy(void) const override
+    {
+        return m_enabled && IsModelHealthy();
+    }
+
     virtual bool IsModelHealthy(void) const override
     {
         return (m_transformer != NULL);

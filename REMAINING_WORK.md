@@ -1,6 +1,6 @@
 # Remaining Work
 
-Status key: **Open** = not started or only partly addressed. **Verify** = code was changed but broker/runtime evidence is incomplete. The findings below are a historical audit register, not a verified snapshot of the current tree. The clean eight-target compile cited in Batch 298 is historical; this dirty working tree has not been compiled, and no current-tree paired cold-window backtest is available.
+Status key: **Open** = not started or only partly addressed. **Verify** = code was changed but broker/runtime evidence is incomplete. The findings below are a historical audit register, not a verified snapshot of the current tree. Latest verification on 2026-11-27 compiled both project EA entry points and the standalone native70 exporter with 0 errors and 0 warnings, passed all 356 Python tests, passed all 8 notebook-wrapper smoke tests, and completed the dashboard production build. The requested 13-symbol default is untested; no current-tree paired cold-window backtest or live-broker restart test is available. The canonical broker export is verified as partial: 139 chunks, 272,871 rows, 280,898,634 bytes, all 13 symbols represented, and no symbol complete. The configured export terminal also loaded an existing autonomous EA profile and was stopped to prevent further entry attempts; clean-terminal export isolation remains open.
 
 ---
 
@@ -22,20 +22,28 @@ Status key: **Open** = not started or only partly addressed. **Verify** = code w
 - **Resolution:** Incomplete end-of-series horizons are excluded, actual barrier-hit ends are retained, stop-first ties are deterministic, and sequence features/labels/returns/timestamps are aligned by event index.
 - **Verification:** `test_data_pipeline_integrity`, `test_notebook_data_alignment`, and `test_mql5_v2_data_alignment` pass their synthetic edge cases. Real-market data execution remains unverified.
 
-### 5. ONNX feature and scaler parity — PARTIALLY RESOLVED; FEATURE PARITY OPEN (2026-11-20)
-- **Resolution:** Standard and robust-scaler trainers now emit the same feature-count-prefixed binary format as the MQL loader. The runtime rejects missing, malformed, non-finite, or wrong-width scaler data instead of applying a partial scaler or passing raw features. Duplicate scaler loading and an unused hot-reload path were removed; model and scaler artifacts must be deployed together and reinitialized.
-- **Remaining:** Exact feature semantics are not aligned or terminal-verified. Python's base pipeline defines 57 features while the MQL ONNX builder expects 70; the current cross-check compares only shared columns. Do not treat this as production parity until all positions are mapped and a terminal-exported vector matches Python on representative bars.
-- **Verification:** `test_scaler_binary_contract` validates both Python serialization paths and source-level fail-closed checks. MetaEditor and terminal inference checks remain unavailable.
+### 5. ONNX feature and scaler parity — SOURCE FIXED; REPRESENTATIVE TERMINAL PARITY MEASURED FOR ONE CHUNK (2026-11-27)
+- **Resolution:** Standard and robust-scaler trainers emit the same feature-count-prefixed binary format as the MQL loader. The runtime rejects missing, malformed, non-finite, or wrong-width scaler data. Model and scaler artifacts must be deployed together and reinitialized.
+- **Deployment split:** Python Bridge uses `60 x 57` projected features. Local MT5 ONNX uses `60 x 70` native features. The Python pipeline validates contiguous exported columns and rejects raw-OHLC training for width 70 because native tick-derived inputs cannot be reconstructed.
+- **Formula alignment:** Historical ATR normalization, lagged MACD, SMA50 feature 48, real-OHLC MACD normalization, warm-up ATR backfill, non-circular lags, and per-feature scaler fitting are aligned by numerical/source regressions.
+- **Terminal parity evidence:** A scratch export of `Volatility 10 (1s) Index` over 2026-08-27 through 2026-11-24 produced 2,160 rows and 2,232,176 bytes, byte-identical to the reference export. SHA-256 was `12726e88e7a4598b1605b45ad50d97a1d45d2622385db735e333fe9ed8df8a35`; FNV-1a-64 was `23BC47A9EC118AFE`.
+- **Remaining:** The parity measurement covers one completed chunk, not every configured symbol or live runtime inputs. Complete multi-symbol vector parity, live feature parity, and runtime ONNX inference remain unverified.
+- **Verification:** `test_data_pipeline_integrity`, `test_scaler_binary_contract`, `test_notebook_smoke`, and the full 356-test Python suite pass their current checks. Both EA entry points and the standalone exporter compile with 0 errors and 0 warnings.
 
-### 6. Walk-forward and holdout realism — PARTIALLY RESOLVED (2026-11-20)
-- **Fixed:** standard and standalone neural trainers select and gate on validation plus development-only CPCV; CPCV folds use raw training rows only. The selected checkpoint's holdout score is report-only. The standalone LightGBM baseline now reports validation IC, not test IC.
+### 6. Walk-forward and holdout realism — PARTIALLY RESOLVED (2026-11-20)- **Fixed:** standard and standalone neural trainers select and gate on validation plus development-only CPCV; CPCV folds use raw training rows only. The selected checkpoint's holdout score is report-only. The standalone LightGBM baseline now reports validation IC, not test IC.
 - **Fixed:** Multi_Mt5_Colab_Notebook candidates and LightGBM use validation only, and its CPCV inputs are raw training rows only. The generated Colab tree reports use validation; stacker cells no longer read test rows or publish test metrics.
 - **Fixed:** the Kaggle notebook no longer evaluates or stores test classification metrics during selection/export. Its gate remains fail-closed because fold-local CPCV retraining is unavailable; Sharpe annualization uses train+validation timestamps. The final zero-cost forward-return test proxy is report-only after artifact export and is not executable-performance evidence.
 - **Removed:** Python/train_all_models.ipynb was a clean, unreferenced, out-of-sync duplicate whose helper signatures and CPCV call no longer matched the current code. Python/write_colab.py is the source for Python/train_all_models_colab.ipynb.
-- **Regression coverage:** test_train_model_selection and test_cpcv_raw_scaling_flow cover validation-only gates, candidate holdout isolation, and train-only CPCV for the supported paths.
 - **Regression coverage:** `test_train_model_selection` and `test_cpcv_raw_scaling_flow` cover validation-only gates, candidate holdout isolation, train-only CPCV, and the Kaggle notebook boundary.
 - **Still open:** no real-data walk-forward run or broker/terminal-backed performance evidence has been produced. A report-only holdout can still be manually misused to tune later runs; source checks cannot establish whether that happened.
 - **Files:** Python/train_model.py, Python/mql5_v2.py, Python/write_colab.py, Python/Multi_Mt5_Colab_Notebook.ipynb, Python/train_all_models_colab.ipynb, Python/EA_Model_Training_Kaggle.ipynb, Python/validate_model.py
+
+### 6a. Native70 broker snapshot — VERIFIED PARTIAL; COVERAGE AND TERMINAL ISOLATION OPEN (2026-11-27)
+- **Verified source:** `manifest.json` reports 139 chunks, 272,871 rows, and 280,898,634 aggregate bytes across all 13 configured symbols. Canonical verification checked every CSV checksum, byte count, native schema, timestamp, OHLC value, feature row, symbol classification, and completion record.
+- **Coverage:** every symbol is incomplete for the declared 2020-01-01 through 2027-02-22 schedule. Crash 1000 has 8 chunks/15,171 rows; Boom 1000 10/19,495; Volatility 75 27/56,215; Volatility 10 (1s) 27/56,215; Jump 10 8/15,175; Jump 25 23/47,575; Step 26/54,055; Step 200 5/8,695. EURUSD, AUDUSD, GBPUSD, USDJPY, and GBPJPY each have 1 chunk/55 rows.
+- **Recovery:** three session-created temporary files were empty or header-only and were removed after the exporter exited. `finalize_native_export` then published and verified a conservative partial manifest. It rejects active temporary writes and rolls back invalid publication.
+- **Runtime incident:** the configured terminal also loaded an existing autonomous EA profile and emitted spike-entry attempts. The session-owned terminal was stopped; those attempts logged `PositionSizer unavailable - refusing entry`. No controlled inference or execution conclusion is drawn from that session.
+- **Still open:** use a dedicated clean or portable terminal for future exports, resume missing chunks, establish complete broker coverage where available, train and validate a candidate, and prove live native70 feature/inference parity. No trained/deployed model, genuine RL update, or profitability evidence exists.
 
 ---
 
@@ -60,16 +68,17 @@ Status key: **Open** = not started or only partly addressed. **Verify** = code w
 ### 9. Standard async partial fills and no-history path — SOURCE FIXED; TERMINAL VERIFICATION OPEN (2026-11-20)
 - **What:** Timeout reconciliation now retains unresolved orders in quarantine, rechecks broker history, and records lifecycle changes in the append-only async journal. Cancellation and fill reconciliation require matching order ticket, symbol, and magic. Shutdown no longer truncates the journal.
 - **Where:** `Core/Trading/TradeMgrAsyncExecutor.mqh` and its `CTradeManager` forwarding path.
-- **Evidence boundary:** Source paths were corrected; MetaEditor compilation and broker-backed partial-fill, late-fill, cancellation, and restart tests remain outstanding.
+- **Evidence boundary:** Both EA entry points compile with 0 errors and 0 warnings as of 2026-11-26; broker-backed partial-fill, late-fill, cancellation, and restart tests remain outstanding.
 
 ### 10. Fast-scalp risk reservation recovery — SOURCE FIXED; TERMINAL VERIFICATION OPEN (2026-11-20)
 - **What:** Async admission now requires a positive reserved-risk percentage and writes a `PREPARED` event before `OrderSendAsync`. The journal persists exact risk, ticket, fills, magic, and lifecycle state; replay consolidates by request ID, scopes to the EA magic range, and never resends. `FastScalpEngine` restores matching requests before risk-budget rebuild; missing tickets or incomplete replay saturate the budget closed. Legacy rows estimate risk from entry/stop data or fail closed.
 - **Where:** `Core/Trading/TradeMgrAsyncExecutor.mqh`, `Core/Trading/TradeManager.mqh`, `Core/Trading/TradeTypes.mqh`, `Core/Scalp/FastScalpAsyncTracker.mqh`, and `Core/Scalp/FastScalpEngine.mqh`.
-- **Evidence boundary:** Source correction is in place. MetaEditor compilation and terminal restart/late-fill verification are still required before operational closure.
+- **Evidence boundary:** Both EA entry points compile with 0 errors and 0 warnings as of 2026-11-26; broker-backed partial-fill, late-fill, cancellation, and restart tests remain outstanding.
 
-### 11. Spike Hunter may bypass the shared risk path — SOURCE FIXED; TERMINAL VERIFICATION OPEN (2026-11-20)
-- **Resolution:** SpikeHunterExecutor refuses entry unless the initialized UnifiedRiskManager and TradeManager are present. Its only send path validates through unified risk and executes through TradeManager; no raw CTrade send remains. The orchestrator does not currently dispatch Spike Hunter, so it is dormant as well as fail-closed.
-- **Verification boundary:** MetaEditor compilation and broker-backed execution remain outstanding.
+### 11. Spike Hunter may bypass the shared risk path — SOURCE FIXED; TERMINAL VERIFICATION OPEN (2026-11-27)
+- **Resolution:** SpikeHunterExecutor refuses entry unless the initialized UnifiedRiskManager and TradeManager are present. Its only send path validates through unified risk and executes through TradeManager; no raw CTrade send remains. The orchestrator drives every configured symbol from bounded `CopyTicks()` history, excludes startup backlog, uses broker event time for detection, and applies the shared new-entry gates before dispatch.
+- **Review remediation:** Submission uncertainty is cleared at the start of every processed tick and consumed only by the tick that actually attempted a send. Startup seeds the complete latest same-millisecond tick group so old ticks cannot replay. A definite rejected broker submission also consumes the shared one-send budget and global cooldown. Stale-tick and cooldown decisions use UTC plus a broker offset calibrated at startup instead of the chart-bound `TimeCurrent()`. Unsigned cursor comparisons remove the sign mismatch. A saturated same-millisecond window caps its consumed prefix so it cannot pin the cursor; indistinguishable overflow ticks in that millisecond are skipped rather than replayed.
+- **Verification boundary:** Focused source-contract regressions cover rejection reasons, tick replay, broker-time windows, shared gates, stale-backlog suppression, uncertainty lifetime, cursor saturation, and one entry per poll. Live multi-symbol delivery, high-rate same-millisecond behavior, broker-offset changes, detection quality, runtime cost, and broker-backed execution remain outstanding.
 
 ### 12. ATR scalp partial close latch is not tied to broker outcome — SOURCE FIXED; TERMINAL VERIFICATION OPEN (2026-11-20)
 - **Resolution:** The latch is written before sending to prevent duplicate requests, retained only after the broker-visible position volume decreases, and removed when no reduction is observed. The code checks fill retcodes and logs a retcode/volume mismatch instead of treating request acceptance as proof of fill.
@@ -77,7 +86,7 @@ Status key: **Open** = not started or only partly addressed. **Verify** = code w
 
 ### 13. Margin projection on hedging and netting accounts — SOURCE FIXED; TERMINAL VERIFICATION OPEN (2026-11-20)
 - **Resolution:** Manual current-margin addition and account-mode-specific volume approximations are removed. The risk pipeline submits the candidate market request to OrderCheck and gates on broker-projected post-trade free margin and margin level, including netting offsets. It rejects missing or invalid quotes, unsupported fill policies, malformed requests, and failed checks.
-- **Verification boundary:** MetaEditor compilation plus hedging/netting terminal checks remain outstanding.
+- **Verification boundary:** Both EA entry points compile with 0 errors and 0 warnings. Broker-specific margin projection and free-margin behavior remain untested.
 
 ### 14. Python bridge blocks the terminal event loop — OPEN
 - **What:** Cache freshness, failure backoff, and timer-only prediction calls reduce request frequency, but `WebRequest` is still synchronous inside `OnTimer()` and can block the EA event loop for its configured timeout. A same-EA asynchronous socket rewrite has not been proven nonblocking for DNS, TLS, send, and receive.
@@ -121,18 +130,17 @@ Status key: **Open** = not started or only partly addressed. **Verify** = code w
 
 ### 20. Live config parser — SOURCE FIXED; COMPILE/EDGE-CASE VERIFICATION OPEN (2026-11-20)
 - **Resolution:** Parser prototypes precede their use; the whole document is tokenized and recursively grammar-checked, duplicate keys at any nesting depth and trailing data are rejected, and supported risk values receive type/range checks.
-- **Verification boundary:** MetaEditor compile and executable malformed-document cases remain outstanding.
+- **Verification boundary:** Both EA entry points compile with 0 errors and 0 warnings. Executable malformed-document cases remain outstanding.
 - **Where:** Core/Config/LiveConfigReloader.mqh; supported risk application remains in Core/Orchestration/EAOrchestrator.mqh.
 
 ---
 
 ## Verification and housekeeping
 
-### 21. MQL5 compile of all modified files
-- **What:** No MQL5 file has been compiled since the changes. Compile errors are likely in the new parser, async reconciliation, and NY gap code.
-- **Where:** All `.mq5` and `.mqh` files changed in this work.
-- **Files:** `Core/Trading/TradeMgrAsyncExecutor.mqh`, `Core/Trading/TradeMgrPreflight.mqh`, `Core/Trading/TradeManager.mqh`, `Core/Trading/TradeTypes.mqh`, `Core/Scalp/FastScalpAsyncTracker.mqh`, `Core/Scalp/ATRScalpExit.mqh`, `Core/Scalp/ATRScalpEntry.mqh`, `Core/Scalp/SpikeHunterExecutor.mqh`, `Core/Risk/PositionSizer.mqh`, `Core/Risk/RiskMarginHealth.mqh`, `Core/Risk/RiskValidationPipeline.mqh`, `Core/Risk/PortfolioRiskManager.mqh`, `Core/Risk/CorrelationEngine.mqh`, `Core/Management/ConsensusWeightingConfig.mqh`, `Core/Management/StrategyPerformanceHealth.mqh`, `Core/Config/LiveConfigReloader.mqh`, `Core/Config/OrchestratorConfig.mqh`, `Core/Orchestration/EAOrchestrator.mqh`, `Core/Strategy/PythonBridgeAIStrategyAdapter.mqh`, `Strategies/NYOpenGapStrategy.mqh`, `Strategies/MeanReversionStrategy.mqh`, `Strategies/RangeCompressionBreakout.mqh`, `Strategies/FVGScalperStrategy.mqh`, `Strategies/BreakerBlockStrategy.mqh`, `Strategies/UnifiedICTFiles/MarketStructureAnalyzer.mqh`, `Core/Engines/MarketAnalysisMetrics.mqh`, `AIModules/CNeuralTrainingDataManager.mqh`, `crash_recovery_helpers.mqh`, `MultiStrategyAutonomousEA.mq5`, `MultiStrategyTestingEA.mq5`
-- **Fix idea:** Compile each EA in MetaEditor and fix errors. Treat the compile as the gate before any live deployment.
+### 21. MQL5 compile of modified runtime files — RESOLVED (2026-11-26)
+- **Resolution:** Synced the current sources to the configured MT5 terminal and compiled both EA entry points with MetaEditor.
+- **Verification:** `MultiStrategyAutonomousEA` and `MultiStrategyTestingEA` each report exactly one final `0 errors, 0 warnings` result. The 315-header all-in-one translation unit also reports 0 errors and 0 warnings.
+- **Boundary:** Compilation does not verify broker behavior, runtime allocation safety, restart reconciliation, or strategy performance.
 
 ### 22. Crash recovery replacement
 - **What:** The replacement write no longer deletes the last good file first, but the runtime behavior of the move call is not verified.
@@ -140,27 +148,23 @@ Status key: **Open** = not started or only partly addressed. **Verify** = code w
 - **Files:** `crash_recovery_helpers.mqh`
 - **Fix idea:** Confirm `FileMove` return value and fall back to keeping the old file on failure.
 
-### 23. Git state
-- **What:** Changes are meant to stay uncommitted. Recent status notices were inconsistent, so commit state has not been confirmed.
-- **Where:** Repository root.
-- **Files:** None
-- **Fix idea:** Git commands are blocked by the environment's ACL, so confirm the state through the UI History tab. A push notice showed commit `9bfe6fe` on branch `ai_main_3ae626c74d1641fb8261`; this was not triggered by a push request in this session, so check whether those commits contain the intended changes.
+### 23. Git state — VERIFIED UNCOMMITTED (2026-11-26)
+- **Current state:** `git status --short --branch` reports branch `main` tracking `origin/main`, with the remediation changes uncommitted. No commit, push, branch, or publication was performed.
+- **Preservation:** Existing untracked README files and `Python/test_optional_ai_contract.py` remain untouched unless explicitly listed in the change summary.
 
 ---
 
 ## Additional findings (second pass)
 
-### 24. mql5_v2.py CPCV purge is sample-count based and misses gaps between test groups
-- **What:** `purge_embargo` builds its mask only from `test_idx.min()` and `test_idx.max()`, and it purges by a fixed 5 samples. CPCV test sets are two non-contiguous groups, so training samples that sit between those groups are kept even though they overlap the test labels.
-- **Where:** `purge_embargo` (lines 826-829) and `cpcv_folds` (lines 831-839) in `mql5_v2.py`.
-- **Files:** `Python/mql5_v2.py`
-- **Fix idea:** Delete the local copy and import `purge_embargo` and `cpcv_folds` from `Python/validate_model.py`, which checks each training sample against every test start within the label horizon. This also closes the sample-count part of item 3.
+### 24. mql5_v2.py CPCV purge — RESOLVED IN SOURCE; REGRESSION TEST PASSED (2026-11-20)
+- **Resolution:** Equal timestamps are grouped, training samples are purged by actual interval overlap with test events, and the fold scaler fits raw outer-training features on the feature axis.
+- **Verification:** `test_mql5_v2_data_alignment` and `test_cpcv_raw_scaling_flow` pass their synthetic cases. The standalone implementation remains intentionally self-contained for Colab rather than importing repository modules.
+- **Boundary:** Synthetic split checks are not profitability evidence.
 
-### 25. Duplicate label logic in mql5_v2.py
-- **What:** `triple_barrier_labels` (line 206) is a second implementation next to `data_pipeline.triple_barrier_labels` (line 102). Any fix to one can silently miss the other.
-- **Where:** `Python/mql5_v2.py` line 206; `Python/data_pipeline.py` line 102.
-- **Files:** `Python/mql5_v2.py`, `Python/data_pipeline.py`
-- **Fix idea:** Keep one implementation in `data_pipeline.py` and import it. Check that the two versions currently agree on tie-breaks and horizon before deleting the copy.
+### 25. Duplicate label logic in mql5_v2.py — ACCEPTED SELF-CONTAINED DESIGN; PARITY VERIFIED (2026-11-26)
+- **Reason:** `mql5_v2.py` is a standalone Colab trainer. Importing repository modules would break its self-contained deployment contract.
+- **Alignment:** Triple-barrier ties now use conservative stop-first behavior in both implementations, incomplete horizons are excluded, and non-circular lag helpers are used throughout active feature sources.
+- **Verification:** `test_data_pipeline_integrity`, `test_mql5_v2_data_alignment`, and the 8-test notebook-wrapper smoke suite pass their numerical/source checks. Real-market training remains unverified.
 
 ### 26. Stacker meta-features are left as zeros for the first block
 - **What:** `TimeSeriesSplit` only puts the last `n_splits` blocks into validation folds. The first block of rows is only ever training data, so `meta_X` stays all zeros there, and the ridge meta-learner is fitted on those zero rows.
@@ -174,17 +178,15 @@ Status key: **Open** = not started or only partly addressed. **Verify** = code w
 - **Files:** `Python/train_stacker.py`, `Python/train_deriv_stacker.py`, `Python/write_colab.py`
 - **Fix idea:** Save each base model's training date range with its pickle. Generate stacker features only from out-of-fold or post-training data, and apply the same label-horizon purge used elsewhere.
 
-### 28. Pickle loads of model files
-- **What:** Models are loaded with `pickle.load`, which executes code embedded in the file. Files are local, so the risk is low, but a swapped or corrupted model file runs arbitrary code at startup.
-- **Where:** `zmq_server.py` lines 109-112 and 191-222; `train_stacker.py` lines 52-63; `train_deriv_stacker.py` lines 70-81; `write_colab.py` lines 720-729 and 818-819.
-- **Files:** `Python/zmq_server.py`, `Python/train_stacker.py`, `Python/train_deriv_stacker.py`, `Python/write_colab.py`
-- **Fix idea:** Use `joblib` with a SHA-256 manifest checked before load, or export the GBDT models to ONNX so the server does not unpickle at all.
+### 28. Pickle loads of model files - SOURCE FIXED; LIBRARY-VERSION COVERAGE OPEN (2026-11-26)
+- **Resolution:** Active inference and generated Colab stackers use an exact `module:symbol` allowlist loader instead of unrestricted `pickle.load`. Current and legacy NumPy reconstruction globals support protocol-4 non-contiguous arrays without admitting arbitrary globals.
+- **Verification:** Arbitrary-code payload rejection, supported sklearn/LightGBM bundles, and NumPy protocol-4 round trips pass. Exact compatibility for every historical NumPy/library build remains unverified; unsupported globals fail closed.
+- **Files:** `Python/safe_pickle.py`, `Python/zmq_server.py`, `Python/train_stacker.py`, `Python/train_deriv_stacker.py`, `Python/write_colab.py`
 
-### 29. ZMQ prediction server has no authentication
-- **What:** The server binds to `127.0.0.1`, which is good, but any local process can request predictions or state.
-- **Where:** `zmq_server.py` line 138.
-- **Files:** `Python/zmq_server.py`
-- **Fix idea:** Require a shared secret in each request, loaded from the environment. Keep the loopback bind.
+### 29. ZMQ prediction server has no authentication - SOURCE FIXED WHEN CONFIGURED (2026-11-26)
+- **Resolution:** ZMQ heartbeat and inference dispatch plus HTTP inference require the configured `ZMQ_AUTH_TOKEN` before processing. The EA forwards `InpPythonBridgeAuthToken` as an HTTP Bearer token and rejects CR/LF header injection without logging the secret.
+- **Remaining:** An empty token deliberately retains unauthenticated local-development compatibility. Production deployments must configure both sides; terminal-backed delayed-response and event-loop responsiveness remain open under item 14.
+- **Files:** `Python/zmq_server.py`, `Core/Config/SharedEAInputs.mqh`, `Core/Utils/PyBridgeTransport.mqh`, `Core/Utils/PythonBridge.mqh`, `Core/Orchestration/EAOrchestrator.mqh`
 
 ### 30. External LLM endpoint defaults and influence on weights
 - **What:** When no endpoint is set, `CAIEngine` falls back to `http://localhost:11434` when `useExternalLLM` is on. `QueryExternalLLM` sends a market prompt over `WebRequest` on the adaptation path. It is not yet verified whether the LLM response can change strategy weights without bounds.
@@ -292,6 +294,29 @@ Status key: **Open** = not started or only partly addressed. **Verify** = code w
 - **Resolution:** Failed reads preserve the canonical file; a staged snapshot is validated and recovered before another append; failed promotions preserve both files; cooldown and attempt count advance only after promotion succeeds.
 - **Remaining:** The cooldown is in-memory and is not restored from the request log on restart. The CSV has no in-repo reader or trainer invocation, so persisted requests do not prove a retraining run.
 - **Files:** Core/AI/AIPerformanceFeedback.mqh
+
+## Additional findings (fifth pass)
+
+### 48. Transactional neural checkpoint loader runtime allocation - VERIFY (2026-11-26)
+- **Source resolution:** Active loading parses into an isolated `CNeuralNetworkStrategy`, rejects invalid training/barrier counts and any bytes beyond the expected checksum footer, validates checksum and weights, then copies state into the live model. Failed loads preserve live weights, optimizer state, normalization, counters, and samples. Cold start resets state before persistence.
+- **Regression coverage:** Source-contract tests verify isolated parsing, strict bounds, exact footer length, validation-before-commit, and reset-before-save ordering.
+- **Remaining:** The isolated instance contains large fixed training/barrier buffers. MetaEditor compilation passes, but terminal stack/heap behavior, corrupt-primary backup recovery, and restart loading have not been executed. Measure these before enabling online learning on a live account.
+- **Files:** `AIModules/NeuralNetworkStrategy.mqh`, `Python/test_runtime_correctness_contracts.py`
+
+### 49. Dashboard activity rendered as zero or stale data — SOURCE FIXED; FRESH EA PAYLOAD VERIFICATION OPEN (2026-11-27)
+- **Resolution:** Heartbeat counters now come from their cumulative owners and travel as `ulong`. The `trades_opened` field counts accepted execution receipts rather than strategy signal sends. Risk, performance, Python bridge, cached neural signal, regime, meta-labeler, execution mode, strategy roster, successful consensus, and scalp state are read from their runtime owners. Unavailable AI values are omitted or shown as unavailable instead of fabricated defaults. The AI view consumes the published `ai.neural_net` schema and does not dereference the unpublished compact `ai.nn` adapter. Dashboard pushes are throttled and suppressed during shutdown. The server stamps UTC receipt time; the client distinguishes a connected socket from a fresh EA snapshot and renders undefined ratios as `N/A`.
+- **Verification boundary:** Source-contract regressions and the production frontend build pass. The inspected server state was an old saved payload and correctly rendered as stale; a newly restarted EA must publish and render a fresh payload before the zero-value complaint can be closed. At a 378 px viewport, the AI document and main content both measure 367 px, all five model tabs render without row overflow, and the canvas stays inside its panel; this does not validate every view or breakpoint.
+- **Files:** `Core/Orchestration/EAOrchestrator.mqh`, `Core/Orchestration/HeartbeatTelemetry.mqh`, `Core/Utils/DashBridge*.mqh`, `Dashboard/server/state_manager.py`, `Dashboard/server/dashboard_server.py`, `Dashboard/client/src/`
+
+### 50. Protective-stop normalization and false breakeven success — SOURCE FIXED; TERMINAL VERIFICATION OPEN (2026-11-27)
+- **Resolution:** Raw stop requests cannot loosen the current stop. Broker-distance normalization cannot move a profit-protecting stop across entry or below/above the existing stop, including invalid-stop retries. Breakeven and lifecycle logs report success only after a confirmed modification. The supplied loss was a loss-guard exit after a frozen breakeven modification, not a hard-stop fill.
+- **Verification boundary:** Focused source-contract regressions pass. Broker freeze-level, spread, and retry behavior still need terminal observation; the exact abnormal-termination cause and whether the adverse move met a formal spike definition remain unknown without raw ticks and terminal diagnostics.
+- **Files:** `Core/Trading/TradeManager.mqh`, `Core/Management/PositionLifecycleManager.mqh`, `Python/test_runtime_correctness_contracts.py`
+
+### 51. Requested mixed default universe has no current-tree performance evidence - MEASURED NEGATIVE (2026-11-28)
+- **Source resolution:** The main EA defaults to Crash 1000 Index, Boom 1000 Index, Volatility 75 Index, Volatility 10 (1s) Index, Jump 10 Index, Jump 25 Index, Step Index, Step Index 200, EURUSD, AUDUSD, GBPUSD, USDJPY, and GBPJPY. All manual registry names are suffix-free; legacy `.0` inputs still normalize without injecting aliases into the configured universe.
+- **Verification boundary:** Focused regressions, the full Python suite, and MetaEditor compilation pass. Historical measurements used narrower synthetic universes and some measured the newly included FX rows negatively. A fresh correctly reset paired test and broker symbol-availability check are required before making any performance claim for this default.
+- **Measured (2026-11-28, Batch 300i):** cold, all four state files cleared, on the current tree. All 13 symbols pass the universe gate (`Accepted: 13 | Rejected: 0`). Two 7-day windows give **+1.008%** (10,100.79, 294 fills) and **-3.557%** (9,644.34, 292 fills) against the Crash+Boom reference book's **+22.999%** and **+25.303%** on the same windows - a mean 25.5 pp per window worse. Only Crash and Boom paid; the six added synthetic rows netted -562.06 and -705.63 over 183 and 171 fills; the five FX legs produced **zero fills** (see item 53). Do not ship this universe.
 
 ## Suggested order
 1. Items 1 to 6 and 24 to 27 (model validity; these affect every reported metric).
@@ -707,7 +732,8 @@ measurable in code and backtests; item 6 (demo attach) is not this batch's work.
   `InpMaxRiskPerTrade=2.0`: **-5.830% / -5.487%** (vs -4.632% / -5.615% at 1%); `InpMinLotRiskMultiplier=1.0`:
   **identical to the cent** on both windows (0 `[RISK-LOT-FLOOR]` events, same fills/closes/net/balance). Sizing
   is not the FX problem - the floor is inert on FX and risk doubling lands inside noise because the 6/18 ceilings
-  clamp concurrent size. Currencies stay out of `InpSymbolsToTrade`.
+  clamp concurrent size. At the time of measurement, currencies stayed out of `InpSymbolsToTrade`; the requested
+  2026-11-27 default now includes five FX rows and remains unmeasured as a mixed book.
 - **Shape rule:** FX heartbeats stop at Friday 20:54 (7,179-7,182 samples vs 10,079), so FX results must be
   compared heartbeat-normalised.
 
@@ -748,3 +774,52 @@ measurable in code and backtests; item 6 (demo attach) is not this batch's work.
   to the cent (10,351.85 / 82 fills), but the 7-day factory baselines (+21.100% / +39.266%) predate this build and
   were not rerun. A 7-day witness run on the current build is the missing certificate that the new inputs add
   nothing to the shipped path.
+
+---
+
+## Cold re-baseline on the edited tree - Batch 300i (2026-11-28)
+
+Six cold 7-day windows on the uncommitted 143-file working copy: Crash+Boom reference book on four factory
+windows, the new 13-symbol EA default on two of them. Full numbers in `RUNS_AND_GAINS.md`, per-run detail in
+`changelogs.md`. Reference book mean +21.265% (stdev 4.61 pp, fills 216-238) versus +22.732% (stdev 12.22 pp,
+fills 193-201) pre-edit.
+
+### 52. Open: revert the 13-symbol default universe, or prove each added row first
+- **Measured:** the expanded default returns +1.008% and -3.557% where the two-symbol book returns +22.999% and
+  +25.303%, and five of the thirteen symbols cannot trade at all (item 53). Six synthetic rows net -562.06 and
+  -705.63 USD.
+- **Next:** set `InpSymbolsToTrade` back to Crash 1000 + Boom 1000 as the shipped default, then add rows one at
+  a time behind the paired-window protocol. Step Index (+22.56/+63.78 over 40 closes) and Jump 25
+  (+40.23/+36.92 over 41) are the only positive candidates and neither has a distribution yet.
+
+### 53. Open: the five FX legs are unreachable - the OFI readiness filter never clears for them
+- **Measured:** zero FX fills in both expanded-universe windows against 3,547 and 3,995
+  `filter=ofi_readiness | VETO | enabled OFI engine is not warmed up` lines (GBPJPY 854, USDJPY 831, GBPUSD 727,
+  EURUSD 696, AUDUSD 438 in the first window).
+- **Source:** `Core/Management/PostConsensusValidator.mqh:352` returns `ofi_not_ready` while
+  `COrderFlowImbalanceEngine::IsWarmedUp()` (`m_tickCount >= m_slowWindow`) is false; the counter is only fed by
+  the polled microstructure loop at `Core/Orchestration/OrchestratorMathEngineHub.mqh:334-368`, which skips any
+  symbol whose `SymbolInfoTick` is stale, invalid, or unchanged since the previous poll.
+- **Next:** decide the contract before touching code - warm the feed per symbol from M1 history, exempt
+  symbols the feed cannot serve from `CheckOFIConfirmation`, or keep FX out of the default. Any of the three
+  needs a paired window showing FX fills actually occur.
+
+### 54. Open: the 09.22 window lost 13.96 pp to the edit set and has no attribution
+- **Measured:** 09.22 -> 09.28 is +25.303% (234 fills) where the pre-edit build gave +39.266% (194 fills); the
+  other three windows moved +1.90, +12.34 and -6.14 pp.
+- **Gaps:** the edit set changes execution ownership (durable PREPARED intents, async replay, broker-comment
+  reconciliation) and consensus vetoing, so the loss could be fill timing, reservation release, or the new
+  veto path. No per-intent attribution has been run; the `[INTENT-STAGE]` / `[CONSENSUS-VETOED]` stream in the
+  journal is the raw material for one.
+
+### 55. Open: `InpLogVerbosity=3` on this build is a throughput and storage problem
+- **Measured:** a 7-day window now takes 32.7-48.1 min against 19-36 min pre-edit, and one run's journal copy
+  reaches 1.12 GB (six runs, ~3.9 GB in `%TEMP%`).
+- **Next:** either find the per-bar lines that were added at verbosity 3 and demote them, or drive sweeps at
+  `InpLogVerbosity=2` after confirming the heartbeat and `[INTENT-STAGE]` lines survive at that level.
+
+### 56. Open: the expanded default has evidence on two of four factory windows only
+- **Measured:** 08.01 and 09.22 only. 09.01 and 10.13 were run for the reference book, not for the 13-symbol
+  book.
+- **Next:** not worth running until the universe decision in item 52 lands; a reverted default makes those two
+  windows duplicate work already recorded.

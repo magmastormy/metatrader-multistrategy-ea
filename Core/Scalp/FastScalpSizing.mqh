@@ -59,18 +59,16 @@ public:
       return MathMin(confidence, 0.90);
    }
 
-// Calculate lot size using CPositionSizer, with min-lot fallback
+// Calculate lot size through the shared risk-capped sizer; missing sizing authority refuses the signal.
    static double ResolveBaseLotSize(const string symbol, const SScalpConfig &config,
-                                    double confidence, CPositionSizer* positionSizer)
+                                    double confidence, double perTradeRiskPct,
+                                    CPositionSizer* positionSizer)
    {
-      if(positionSizer != NULL && positionSizer.IsInitialized())
-      {
-         return positionSizer.CalculatePositionSize(
-                   symbol, (double)config.scalpSLPips, confidence);
-      }
+      if(positionSizer == NULL || !positionSizer.IsInitialized())
+         return 0.0;
 
-      double minLot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
-      return (minLot > 0.0) ? minLot : MIN_LOT_SIZE;
+      return positionSizer.CalculatePositionSizeWithRisk(
+                symbol, (double)config.scalpSLPips, perTradeRiskPct, confidence);
    }
 };
 

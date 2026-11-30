@@ -10,7 +10,7 @@ interface UseWebSocketReturn {
   reconnect: () => void;
 }
 
-export function useWebSocket(): UseWebSocketReturn {
+export function useWebSocket(onMessage?: (msg: WSMessage) => void): UseWebSocketReturn {
   const [lastMessage, setLastMessage] = useState<WSMessage | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>('connecting');
   const wsRef = useRef<WebSocket | null>(null);
@@ -20,10 +20,29 @@ export function useWebSocket(): UseWebSocketReturn {
   const reconnectAttemptsRef = useRef(0);
   const maxReconnectAttempts = 10;
   const urlRef = useRef<string>('');
+  const onMessageRef = useRef(onMessage);
+  useEffect(() => {
+    onMessageRef.current = onMessage;
+  }, [onMessage]);
 
   const buildUrl = useCallback(() => {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${protocol}//${window.location.hostname}:8765/ws`;
+  }, []);
+
+  const buildProtocols = useCallback(() => {
+    const token = import.meta.env.VITE_EA_DASHBOARD_TOKEN as string | undefined;
+    if (!token) return ['dashboard'];
+    const bytes = new TextEncoder().encode(token);
+    let binary = '';
+    bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+    const encoded = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return ['dashboard', `token.${encoded}`];
+  }, []);
+
+  const connectRef = useRef<() => void>(() => {});
+  const setIsConnectedState = useCallback((connected: boolean) => {
+    setStatus(connected ? 'connected' : 'disconnected');
   }, []);
 
   const connect = useCallback(() => {
@@ -35,11 +54,10 @@ export function useWebSocket(): UseWebSocketReturn {
     }
 
     setStatus('connecting');
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(wsUrl, buildProtocols());
     wsRef.current = ws;
 
     ws.onopen = () => {
-      setStatus('connected');
       setIsConnectedState(true);
       reconnectDelayRef.current = 1000;
       reconnectAttemptsRef.current = 0;
@@ -49,8 +67,11 @@ export function useWebSocket(): UseWebSocketReturn {
       try {
         const msg: WSMessage = JSON.parse(event.data);
         setLastMessage(msg);
+        onMessageRef.current?.(msg);
       } catch {
-        setLastMessage({ type: 'log', data: { raw: event.data } });
+        const fallback: WSMessage = { type: 'log', data: { raw: event.data } };
+        setLastMessage(fallback);
+        onMessageRef.current?.(fallback);
       }
     };
 
@@ -70,7 +91,7 @@ export function useWebSocket(): UseWebSocketReturn {
             setStatus('error');
             return;
           }
-          connect();
+          connectRef.current();
         }, delay);
       }
     };
@@ -79,13 +100,10 @@ export function useWebSocket(): UseWebSocketReturn {
       setStatus('error');
       ws.close();
     };
-  }, [buildUrl]);
-
-  const setIsConnectedState = useCallback((connected: boolean) => {
-    setStatus(connected ? 'connected' : 'disconnected');
-  }, []);
+  }, [buildUrl, buildProtocols, setIsConnectedState]);
 
   useEffect(() => {
+    connectRef.current = connect;
     connect();
     return () => {
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
@@ -103,8 +121,8 @@ export function useWebSocket(): UseWebSocketReturn {
       wsRef.current.onclose = null;
       wsRef.current.close();
     }
-    connect();
-  }, [connect]);
+    connectRef.current();
+  }, []);
 
   return { lastMessage, isConnected: status === 'connected', status, reconnect };
 }

@@ -96,6 +96,7 @@ problems.md
 mimo.exe
 *.csv
 *.onnx
+!Resources/model.onnx
 *.ini
 AGGRESSIVE_MODE_TODO.md
 check*.ps1
@@ -109,6 +110,9 @@ fix*
 .joycode
 .windsurf
 .workbuddy
+automation/
+Python/test_hourly_ea_automation.py
+.automation/
 AUDIT*.MD
 layer*.md
 *AUDIT*.md
@@ -120,5 +124,7 @@ CODEBASE_DEBLOATING_PLAN.md
 DEBLOATING_STRATEGY_AND_RECOMMENDATIONS.md
 recovered_ConsensusEngine.mqh
 *.txt
+!Python/requirements.txt
+!Resources/model.contract.txt
 .tmp*.py
 -p/

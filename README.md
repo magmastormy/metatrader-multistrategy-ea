@@ -6,8 +6,10 @@ A MetaTrader 5 Expert Advisor that forms weighted strategy votes per symbol, the
 
 ## Which symbols to use — read this first
 
-**Measured best: Deriv synthetic indices.** The shipped universe is `Crash 1000 Index,Boom 1000 Index`. Every
-gain number in [RUNS_AND_GAINS.md](RUNS_AND_GAINS.md) comes from that book.
+**Current default: the requested mixed synthetic and FX universe.** `InpSymbolsToTrade` now contains
+`Crash 1000 Index`, `Boom 1000 Index`, two volatility indices, two jump indices, two step indices, and
+`EURUSD`, `AUDUSD`, `GBPUSD`, `USDJPY`, `GBPJPY`. The expanded default has not been backtested. The historical
+gain numbers in [RUNS_AND_GAINS.md](RUNS_AND_GAINS.md) measured narrower synthetic universes, not this book.
 
 | Preference | Symbol | Evidence |
 |---|---|---|
@@ -15,7 +17,7 @@ gain number in [RUNS_AND_GAINS.md](RUNS_AND_GAINS.md) comes from that book.
 | 2 — second payer | `Boom 1000 Index` | Adds +0.8 to +20.7 pp paired out-of-slice; needs the per-symbol spread override that ships as the default (`Boom 1000 Index=25000`). |
 | Avoid | `Jump 75`, `Step Index`, `Volatility *` | Measured negative as a second row, or trimmed out of the book on measured grounds. Do not mix them back in without a paired cold-window test. |
 
-**Do not use this EA on FX currency pairs.** This is measured, not a preference. Seven majors
+**Historical FX result: negative on the tested settings.** Seven majors
 (`EURUSD, GBPUSD, USDJPY, USDCHF, AUDUSD, USDCAD, NZDUSD`) were run cold on the shipped defaults, same windows as
 the synthetic book:
 
@@ -86,13 +88,27 @@ Settings are exposed as EA inputs in these groups:
 
 Startup risk inputs define the hard operator envelope; risk tiers and compounding can only reduce it. The live override file is a second, risk-only control channel that can tighten this envelope, not raise it above startup inputs. Risk-tier policy is startup-only and requires reinitialization; a `risk.riskTier` override is logged and ignored. Compounding can be toggled live, and unrelated or unchanged file edits preserve the current adaptive/compounding state. Verify effective values in `[RISK-TIER]`, `[COMPOUNDING-TIER]`, `[RISK-OVERRIDE]`, and `[LIVE-CONFIG-RISK]` logs.
 
-## Current state (2026-11-25)
+## Current state (2026-11-27)
 
-**Shipped configuration.** Universe `Crash 1000 Index,Boom 1000 Index`; per-symbol entry-spread override
+**Current default, not performance-validated.** The requested 13-symbol synthetic/FX
+universe is configured in the EA and exporter. No current-tree paired cold-window test
+or live/demo forward test covers that full book. Native70 export/training/deployment
+contracts and the notebook wrappers are implemented; no model has been trained or
+deployed by this workflow. The production EA, testing EA, and standalone exporter compile with
+0 errors and 0 warnings, and all 356 Python regression tests pass. These are
+source/build checks, not new performance measurements.
+
+The current broker export is a verified **partial** snapshot: 139 chunks, 272,871 rows,
+280,898,634 bytes across all 13 configured symbols. Every symbol is represented, but none is
+complete for the declared 2020-01-01 through 2027-02-22 schedule. The FX symbols currently have
+only one 55-row chunk each. This is a valid training source with disclosed coverage limits,
+not a complete historical dataset and not performance evidence.
+
+**Historical tested configuration, not the current default.** The measurements below
+used `Crash 1000 Index,Boom 1000 Index`; per-symbol entry-spread override
 `InpSymbolHardSpreadOverridesCsv="Boom 1000 Index=25000"` with the global `InpMaxEntrySpreadPoints` at 15000;
 `InpMaxRiskPerTrade=1.0`, `InpMaxDailyRisk=6.0`, `InpMaxPortfolioRisk=18.0`; `InpQuorumProfile=QUORUM_BALANCED`,
 `InpQuorumThreshold=0.60`, `InpMinLiveVoters=1`, `InpEnableScalpEngine=false`, `InpMinLotRiskMultiplier=3.0`.
-Compiles with zero errors and zero warnings across all eight MetaTrader targets (2026-11-25).
 
 **Measured record on that configuration** (cold windows, four state files cleared per launch, 10,000 USD start):
 08.01→08.08 **+21.100%** (12,110.05, 193 fills), 09.22→09.29 **+39.266%** (13,926.57, 194 fills),
@@ -104,8 +120,9 @@ a second row (-6.28 / -4.17 / -4.88 pp), and the eight-symbol book before it.
 **Limitations that bound these numbers.** Every window here is `Model=1` (one-minute OHLC), not real ticks, so
 spread is charged per quote rather than per tick; there is no MT5 report file, so profit factor, drawdown, and
 Sharpe are reconstructed from heartbeat series rather than broker statistics; and negative week-level variance is
-live — Boom's out-of-slice paired delta has sd 12.36 pp and one July week ran -2.00 pp. The EA has **never been
-attached to a chart on demo or live**, so every result is backtest-only and no forward-test exists.
+live, so Boom's out-of-slice paired delta has sd 12.36 pp and one July week ran -2.00 pp. The percentage record
+above is backtest-only. A later user-run terminal session opened one trade that lost, but it is not a controlled
+forward test and cannot validate this configuration or profitability.
 
 ## Strategy Roster
 
@@ -138,7 +155,7 @@ attached to a chart on demo or live**, so every result is backtest-only and no f
 | ONNX | Python-trained models executed natively in MT5 |
 | Python Bridge | External inference through the ZMQ/HTTP bridge |
 
-All AI adapters are symbol-scoped and cache results per bar. Disabled adapters are not instantiated.
+All AI adapters are symbol-scoped and cache results per bar. Disabled adapters are not instantiated. When the Python Bridge server sets `ZMQ_AUTH_TOKEN`, set the EA input `InpPythonBridgeAuthToken` to the same value; HTTP requests then send a Bearer token without logging it. A blank token preserves unauthenticated local-development compatibility and must not be used with a protected server.
 
 ## Supported Instruments
 
@@ -152,7 +169,140 @@ All AI adapters are symbol-scoped and cache results per bar. Disabled adapters a
 
 ## Python Pipeline
 
-The `Python/` directory contains the ML pipeline: feature engineering, training (CatBoost, XGBoost, LightGBM, stacking), ONNX export to `Resources/`, ZMQ/HTTP prediction bridge, and feature-parity validation between Python and MQL5. Google Colab notebooks are included in `Python/`.
+The canonical native MT5 workflow is separate from the legacy Python Bridge models.
+Native inference uses `float32 [1, 60, 70] -> [1, 3]`, with class order
+`0=SELL, 1=NEUTRAL, 2=BUY`. Raw OHLC cannot reconstruct native tick-derived features,
+so width-70 training must consume the MT5 export, not a substitute CSV.
+
+### 1. Export and verify broker data
+
+Run `TrainingDataExporter.mq5` as a script with live trading disabled. It writes
+`AITraining_Native70` under the terminal's `MQL5/Files` sandbox, uses the exact
+13 configured symbols, keeps completed chunks resumable, and rejects any chunk with
+an unavailable native feature row. The hard aggregate cap is exactly
+`40,000,000,000` bytes, including CSVs and metadata. Missing broker history is reported
+as a partial export; it is never replaced with another symbol. When `InpToDate=0`,
+chunk names use the nominal end of the current 90-day window so the resume schedule
+stays stable across days; actual row coverage is recorded in chunk metadata. The exporter
+opens a temporary H1 history chart for each available configured symbol, then processes
+chunks newest-first and round-robins across the full universe so recent FX and synthetic
+coverage is produced before slow older synthetic history is exhausted. This is
+a resumable historical snapshot, not a live incremental updater.
+
+From the repository root, verify the completed directory before training:
+
+```bash
+PYTHONPATH=Python python -c "from data_pipeline import verify_native_export; print(verify_native_export(r'C:/Users/<you>/AppData/Roaming/MetaQuotes/Terminal/<terminal>/MQL5/Files/AITraining_Native70'))"
+```
+
+The verifier checks the configured universe, manifest, every chunk checksum and byte
+count, exact zero-padded `feature_00..feature_69` native schema, timestamps, finite values,
+row counts, and aggregate size. It
+requires `symbols_incomplete` and rejects a `complete` manifest when any requested
+symbol is missing, has no rows, or has an incomplete chunk. A `partial` report is
+usable only with its missing-symbol limitations disclosed.
+
+If MT5 is force-stopped, remove only verified empty/header-only `.tmp` files after the
+process exits, then publish a conservative partial manifest without claiming missing coverage:
+
+```bash
+PYTHONPATH=Python python Python/data_pipeline.py /path/to/AITraining_Native70 \
+  --finalize --from-date "2020.01.01 00:00:00" \
+  --to-date "2027.02.22 23:59:59" --chunk-days 90
+```
+
+The finalizer rejects active temporary writes, accounts for its own manifest bytes, verifies
+every completed chunk, and restores the previous manifest if verification fails. Use a
+dedicated clean or portable terminal for future exports: the session's configured terminal
+also loaded an existing autonomous EA profile, so it was stopped to prevent further entry
+attempts. Export isolation on that terminal remains unproven.
+
+### 2. Train a candidate
+
+Use one of these notebooks, all thin wrappers around `Python/train_model.py`:
+
+- `Python/train_all_models_colab.ipynb` for Google Colab.
+- `Python/EA_Model_Training_Kaggle.ipynb` for Kaggle.
+- `Python/Multi_Mt5_Colab_Notebook.ipynb` for the multi-model Colab workflow.
+
+Upload the complete export directory, including `manifest.json`, chunk CSVs, and
+`.done.json` files. The canonical trainer owns chronological purged splits,
+gap segmentation, per-feature scaling, candidate selection, CPCV, and deployment gates.
+Do not add `--force-export` to a deployment training run.
+
+Equivalent local command after installing `Python/requirements.txt`:
+
+```bash
+PYTHONPATH=Python python Python/train_model.py \
+  --manifest /path/to/AITraining_Native70 \
+  --deployment-target mt5-onnx --seq-len 60 \
+  --model ensemble --epochs 60 --batch-size 64 --device cuda \
+  --output /path/to/models/mt5_native70.onnx \
+  --scaler-output /path/to/models/scaler.bin
+```
+
+Training creates the ONNX candidate, `.contract.npz`, `.trainmeta.json`, and scaler
+only after the configured gates pass. A failed gate is not a deployable model.
+
+Accelerators and diagnostics:
+
+- `--multi-gpu pool` (with 2+ GPUs, e.g. Kaggle "GPU T4 x2") trains the ensemble
+  candidates and the CPCV fold models concurrently, one worker process per GPU;
+  each model's training is unchanged, only wall-clock time differs.
+  `--multi-gpu ddp` instead trains each model with DistributedDataParallel across
+  all GPUs, keeping the global batch size (per-GPU batch = `--batch-size / GPUs`).
+  `--gpus N` limits the device count. The Kaggle notebook selects `pool`
+  automatically when two GPUs are visible (`MULTI_GPU` overrides it).
+- `--device tpu` runs on one XLA core through `torch_xla` (TPU VM images only).
+- Every epoch is logged with loss, validation IC, best epoch, learning rate,
+  patience, and timing; `--patience` sets early stopping (default 20).
+- Alongside the candidate the trainer writes `<output>.run_summary.json`
+  (per-epoch history, candidate table, CPCV Sharpe, gate outcome, failure reason)
+  and `<output-stem>.selected.pt` (selected weights before export). Both are
+  diagnostics, never deployment inputs. The Kaggle notebook also renders a
+  validation-IC plot and zips `MODEL_DIR` with a `SHA256SUMS.txt` listing.
+
+### 3. Validate and package explicitly
+
+```bash
+PYTHONPATH=Python python Python/package_native_model.py \
+  --model /path/to/models/mt5_native70.onnx \
+  --scaler /path/to/models/scaler.bin \
+  --contract /path/to/models/mt5_native70.contract.npz \
+  --metadata /path/to/models/mt5_native70.onnx.trainmeta.json \
+  --resource-dir Resources --replace
+```
+
+The packager validates immutable source snapshots, exact tensors, finite smoke
+inference, scaler equality, gate metadata, and the runtime contract before staged
+replacement. It refuses forced exports. `--replace` is a manual deployment action,
+not part of notebook execution or adaptation.
+
+### 4. Recompile and verify runtime binding
+
+The EA embeds `Resources/model.onnx` at compile time. After packaging, sync and
+recompile; there is no runtime hot-swap:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File sync_and_compile.ps1 -MaxCompileWaitSec 600
+```
+
+The runtime binds the model, scaler, feature axis, class map, and file hashes. Missing
+or mismatched artifacts fail the native AI adapter closed without disabling
+traditional-only operation. A clean build and a valid bundle still do not prove
+live feature parity, broker execution quality, or profitability.
+
+### Adaptation and RL boundary
+
+The current repository has no genuine PPO, MAML, or RL replay trainer, and the native
+ONNX runtime is inference-only. The safe adaptation path is isolated offline candidate
+training, evaluation, manual packaging, recompilation, and review. Live weight mutation,
+checkpoint promotion, and runtime model replacement are not enabled. The legacy neural
+path is separate from native70; its online-training, pseudo-labeling, and weight-mutation
+switches default off, and the weight-mutation setter is an effective boolean gate across the
+currently audited training-buffer, normalization, backpropagation, checkpoint, conformal,
+meta-labeling, regime, and directional-counter paths. Do not enable legacy online mutation
+as a substitute for a validated offline model.
 
 ## Standalone Testing EA
 

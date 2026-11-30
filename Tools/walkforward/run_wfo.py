@@ -75,10 +75,11 @@ def run_single_symbol(sym, data, cost_bps, train_bars, test_bars, step,
 
     results = {}
     for name, (signals, confs) in strats.items():
-        if len(signals) != len(closes):
-            # align length (defensive; exporter rows are uniform per symbol)
-            signals = (signals + [0] * len(closes))[:len(closes)]
-            confs = (confs + [0.0] * len(closes))[:len(closes)]
+        if len(signals) != len(closes) or len(confs) != len(closes):
+            raise ValueError(
+                f"{sym}/{name}: signal/confidence lengths {len(signals)}/{len(confs)} "
+                f"do not match {len(closes)} price bars"
+            )
         res = run_walkforward(opens, highs, lows, closes, signals, confs, atr,
                              train_bars=train_bars, test_bars=test_bars,
                              step=step, sl_atr=sl_atr, tp_atr=tp_atr,

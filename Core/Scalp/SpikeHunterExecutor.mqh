@@ -34,6 +34,8 @@ private:
    CSpikeHunterDetector*           m_detector;             // Per-symbol state owner (not owned)
 
    int                             m_totalTradesOpened;
+   bool                            m_lastSubmissionUncertain;
+   bool                            m_lastSubmissionAttempted;
 
 public:
    CSpikeHunterExecutor() :
@@ -43,7 +45,9 @@ public:
       m_tradeManager(NULL),
       m_aiAdapter(NULL),
       m_detector(NULL),
-      m_totalTradesOpened(0)
+      m_totalTradesOpened(0),
+      m_lastSubmissionUncertain(false),
+      m_lastSubmissionAttempted(false)
    {
    }
 
@@ -68,6 +72,10 @@ public:
 
    //--- Accessor (was CSpikeHunterEngine::m_totalTradesOpened)
    int GetTotalTradesOpened() const { return m_totalTradesOpened; }
+   bool WasLastSubmissionUncertain() const { return m_lastSubmissionUncertain; }
+   void ClearLastSubmissionUncertain() { m_lastSubmissionUncertain = false; }
+   bool WasLastSubmissionAttempted() const { return m_lastSubmissionAttempted; }
+   void ClearLastSubmissionAttempted() { m_lastSubmissionAttempted = false; }
 
 // Count active spike positions (positions with SPIKE-HUNT comment)
    static int GetActiveSpikePositions()
@@ -92,9 +100,12 @@ public:
    {
       // Check cooldown (use family-specific cooldown)
       datetime now = TimeCurrent();
-      if(m_detector.GetLastSpikeTradeTime(idx) > 0)
+      datetime lastTradeTime = m_detector.GetLastSpikeTradeTime(idx);
+      datetime lastAttemptTime = m_detector.GetLastSpikeTradeAttemptTime(idx);
+      datetime lastBlockingTime = (lastAttemptTime > lastTradeTime) ? lastAttemptTime : lastTradeTime;
+      if(lastBlockingTime > 0)
       {
-         ulong elapsedMs = (ulong)((now - m_detector.GetLastSpikeTradeTime(idx)) * 1000);
+         ulong elapsedMs = (ulong)((now - lastBlockingTime) * 1000);
          if(elapsedMs < (ulong)m_detector.GetEffectiveCooldownMs(idx))
             return false;
       }
@@ -107,6 +118,8 @@ public:
 
    bool OpenSpikeTrade(int idx, int direction)
    {
+      m_lastSubmissionUncertain = false;
+      m_detector.MarkSpikeTradeAttempted(idx);
       string symbol = m_detector.GetSymbolName(idx);
       double atr = m_detector.GetCurrentATR(idx);
 
@@ -267,10 +280,15 @@ public:
              slPips,
              tpPips,
              "SPIKE-HUNT|" + dirStr + "|C:" + IntegerToString(m_detector.GetConfluenceCount(idx)) + "/3",
-            (uint)magic
+            (uint)magic,
+            "SPIKE|" + riskResult.virtualReservationOwnerTag,
+            riskResult.riskPercent,
+            riskResult.virtualReservationOwnerTag
          );
          STradeExecutionReceipt receipt;
          m_tradeManager.GetLastExecutionReceipt(receipt);
+         m_lastSubmissionUncertain = !result && m_tradeManager.WasLastSubmissionUncertain();
+         m_lastSubmissionAttempted = m_tradeManager.WasLastSubmissionAttempted();
          if(receipt.accepted && riskResult.virtualReservationOwnerTag != "")
          {
             double filledLotSize = receipt.filledVolume > 0.0 ? receipt.filledVolume : lotSize;
@@ -278,8 +296,12 @@ public:
                                                     filledLotSize,
                                                     riskResult.riskPercent * filledLotSize / validatedLotSize);
          }
-         else if(!result && !receipt.accepted)
+         else if(!result && !m_tradeManager.WasLastSubmissionAttempted() &&
+                 !m_tradeManager.HasAsyncReservationOwner(riskResult.virtualReservationOwnerTag))
             m_riskManager.ReleaseVirtualPosition(riskResult.virtualReservationOwnerTag);
+         if(result || m_tradeManager.HasAsyncReservationOwner(riskResult.virtualReservationOwnerTag) ||
+            !m_tradeManager.WasLastSubmissionAttempted())
+            riskResult.virtualReservationOwnerTag = "";
 
          // L10-018: AI-VOTE logging
          if(m_aiAdapter != NULL)
@@ -288,7 +310,13 @@ public:
                          symbol, dirStr);
          }
 
-         if(result)
+         if(m_lastSubmissionUncertain)
+         {
+            PrintFormat("[SPIKE-HUNT-UNCONFIRMED] Symbol=%s Direction=%s Lot=%.2f retcode=%u reason=%s | further spike sends paused pending reconciliation",
+                        symbol, dirStr, lotSize, receipt.retcode,
+                        receipt.note != "" ? receipt.note : "Submission requires broker reconciliation");
+         }
+         else if(result)
          {
             m_detector.MarkSpikeTradeOpened(idx);
             m_totalTradesOpened++;
@@ -300,8 +328,10 @@ public:
          else
          {
             uint retcode = receipt.retcode;
-            PrintFormat("[SPIKE-HUNT-TRADE-FAILED] Symbol=%s Direction=%s Lot=%.2f retcode=%u",
-                        symbol, dirStr, lotSize, retcode);
+            string failureReason = (!m_tradeManager.WasLastSubmissionAttempted() && receipt.note != "")
+                                   ? receipt.note : CTradeDescriptor::GetTradeErrorDescription((int)retcode);
+            PrintFormat("[SPIKE-HUNT-TRADE-FAILED] Symbol=%s Direction=%s Lot=%.2f retcode=%u reason=%s",
+                        symbol, dirStr, lotSize, retcode, failureReason);
          }
 
          return result;

@@ -35,6 +35,10 @@ input int      InpConfigVersion = 109;  // L7-005: Config version for migration 
 input ENUM_EA_MODE InpEAMode = EA_MODE_HYBRID;
 input bool     InpStrictEAMode = false;
 
+input group "Automation Safety";
+input bool     InpAutomationDemoOnly = false;
+input string   InpAutomationDemoSymbol = "GBPJPY";
+
 input group "Risk & Money Management";
 input double   InpLotSize = 0.1;
 input bool     InpUseEnhancedRisk = true;
@@ -66,72 +70,9 @@ input int      InpMinSecondsBetweenTrades = 10;
 input int      InpMaxPositionsSameBase = 3;
 
 input group "Symbol Universe & Liquidity";
-// Batch 292: the two Volatility indices are removed from the factory universe.
-// Measured on five paired cold 7-day windows (Volatility 75 Index M15, Model=1, deposit 10,000,
-// InpQuorumProfile=1, InpMinLiveVoters=1, scalp engine off, every run cold):
-//   09.01-09.08  +5.945% vs +3.811%   +2.13 pp
-//   09.08-09.15  +7.689% vs +0.635%   +7.05 pp
-//   09.15-09.22  +7.459% vs +1.489%   +5.97 pp
-//   09.22-09.29 +18.176% vs +2.640%  +15.54 pp
-//   10.06-10.13  -0.599% vs -2.696%   +2.10 pp
-// trimmed mean +7.734%, sd 6.74 pp, t 2.57, worst window -0.599%
-// paired deltas mean +6.56 pp, sd 5.39 pp, t 2.72, 5 of 5 positive
-// The full-universe arm's losses were five closes of Volatility 75 Index (-116.53 in the 10.06 window);
-// the gain is dominated by Crash 1000 (up to +1,848.83 on 85 closes in one week), which is why the arm's
-// sd is larger than the full universe's while its worst window is smaller. Restore the two indices by
-// naming them here or in InpSymbolsToTrade; the chart symbol is never added implicitly.
-// Batch 297: three more rows are out - EURUSD, USDJPY and XAUUSD - because they lost in every window in
-// which they traded, and the daily risk budget was being spent on them instead of on Crash 1000.
-// Measured on five paired cold 7-day windows against the eleven-symbol arm above, same Batch 293 binary,
-// same windows, all four state files cleared before every launch:
-//   08.01-08.08  +1.630% vs -3.583%   +5.21 pp
-//   08.08-08.15  +7.276% vs +7.177%   +0.10 pp
-//   09.01-09.08  +5.681% vs +5.945%   -0.26 pp
-//   09.15-09.22  +7.444% vs +7.459%   -0.02 pp
-//   10.06-10.13  +4.692% vs -0.599%   +5.29 pp
-// eight-symbol arm: mean +5.344%, sd 2.38 pp, t 5.02, 5 of 5 positive, worst +1.630%
-// eleven-symbol arm over the same five windows: mean +3.360%, sd 4.90 pp, t 1.53, 3 of 5
-// paired deltas: mean +2.07 pp, sd 2.92 pp, t 1.58 - diluted by three windows that are identical to
-// within 0.26 pp. The argument for shipping is dominance, not t: better mean, less than half the sd and a
-// worst window that is +1.63% instead of -3.58% on the same five windows and the same binary. Three of
-// five pairings are flat, so the removed rows only ever mattered when they were losing.
-// Restore any row by naming it here. The chart symbol is never added implicitly.
-// Batch 300: the remaining seven rows are out. Per-symbol attribution on the eight-symbol book, five cold
-// windows on HEAD f0c1bea, every close reconciled to the heartbeat delta to the cent:
-//   08.01  +222.44 / 74 closes   08.08 +1,128.57 / 76   09.01 +220.74 / 74
-//   09.15  +948.82 / 69          10.06  +464.22 / 73   -> Crash 1000 = +2,984.79 total, positive in all five
-//   every other row summed: Jump 75 -146.82 / 452, Jump 25 -290.02 / 191, Step -305.98 / 63,
-//   GBPUSD -3.85 / 35, AUDUSD -20.55 / 14 -> -767.07 across 755 closes, while consuming daily budget that
-//   would otherwise size Crash. Deleting rows outright had failed before (Batch 298, -0.61 pp) because two rows
-//   left still competed; with only the payer left, Crash's own throughput doubles (74 -> 157-186 closes/window).
-// Crash-only arm, same binary, same five windows, only this input changed, cold each run:
-//   08.01 +10.837% (min 9,997.40 / max 11,107.95, 168 closes)
-//   08.08 +15.786% (min 9,997.71 / max 11,680.49, 166)
-//   09.01  +2.614% (min 9,755.57 / max 10,261.75, 164)
-//   09.15 +17.682% (min 9,877.35 / max 11,823.56, 157)
-//   10.06  +5.134% (min 9,709.67 / max 10,513.62, 186)
-// arm mean +10.41%, sd 6.53 pp, t 3.56, 5 of 5 positive, worst +2.614%
-// paired against the eight-symbol arm on the same windows: +10.520 / +6.608 / +0.626 / +10.958 / +1.164 pp,
-// mean +5.98 pp, sd 4.94 pp, t 2.70, 5 of 5 positive, worst drawdown 2.9% against a +10.41% mean.
-// The trade-off is concentration, not loss of ballast: the arm is one instrument, so it carries no
-// cross-symbol insurance if Crash stops paying. Restore any row by naming it here; the universe is
-// authoritative and the chart symbol is never added implicitly (InpAutoAddChartSymbol no longer exists).
-// Batch 300d: Boom 1000 comes back as the second payer, and it is the only row that ever did. Same binary,
-// same five windows, cold each run, only this input plus InpMaxEntrySpreadPoints (15000 -> 25000) changed:
-//   08.01  Crash+Boom +14.714% (Boom +705.38 / 31 closes)  vs Crash-only +10.837%  -> +3.88 pp
-//   08.08             +20.169% (Boom +376.54 / 34)          vs +15.786%            -> +4.38 pp
-//   09.01              +6.871% (Boom +623.66 / 44)          vs  +2.614%            -> +4.26 pp
-//   09.15             +19.809% (Boom +764.13 / 39)          vs +17.682%            -> +2.13 pp
-//   10.06             +16.135% (Boom +909.36 / 38)          vs  +5.134%            -> +11.00 pp
-//   paired mean +5.13 pp, sd 3.41, t 3.37, 5 of 5 positive
-//   out of slice 07.01: +2.075% (Boom -104.62 / 35)         vs  +4.075%            -> -2.00 pp
-// The wider backstop is the price of the row: Boom quotes a constant ~17,185 points, so the 15,000 send-time
-// disaster guard vetoed every Boom entry (hard_spread_cutoff, 1,077 vetoes/window). The same 25,000 cap on a
-// Crash-only book reproduced the 15,000 arm to the cent (+10.837% / 168 fills, min 9,997.40 max 11,107.95;
-// +2.614% / 164, min 9,755.57 max 10,261.75), so the loosening is inert for Crash and the paired deltas above
-// belong entirely to Boom. Crash+Jump 75 was measured first and rejected: -6.28 / -4.17 / -4.88 pp on three
-// windows, and it dragged Crash's own net negative in two of them.
-input string   InpSymbolsToTrade = "Crash 1000 Index,Boom 1000 Index";
+// Broker-native names are authoritative; no chart symbol or suffix alias is injected.
+// Historical cold-window results measured narrower universes and do not establish performance for this default.
+input string   InpSymbolsToTrade = "Crash 1000 Index,Boom 1000 Index,Volatility 75 Index,Volatility 10 (1s) Index,Jump 10 Index,Jump 25 Index,Step Index,Step Index 200,EURUSD,AUDUSD,GBPUSD,USDJPY,GBPJPY";
 // Batch 300e: per-symbol entry-spread override, `Symbol=Points` pairs. The global send-time backstop
 // (InpMaxEntrySpreadPoints) is a disaster-quote guard sized for the payer's instrument; Boom 1000 quotes a
 // constant ~17,185 points, so admitting it must not loosen that guard for everything else. Empty = no overrides.
@@ -267,6 +208,7 @@ input int      InpSymbolStreakRiskMinCount = 2;  // consecutive losing closes th
 
 input group "AI/ML - Python Bridge";
 input string   InpPythonBridgeEndpoint = "http://127.0.0.1:8000";
+input string   InpPythonBridgeAuthToken = "";
 input int      InpPythonBridgeRequestTimeoutMs = 2000;
 input int      InpPythonBridgeHeartbeatTimeoutSec = 30;
 input int      InpPythonBridgeMaxReconnectAttempts = 5;
@@ -445,6 +387,7 @@ input int      InpMaxVisualObjects = 500;
 input group "Dashboard";
 input bool     InpDashboardEnabled = true;
 input string   InpDashboardEndpoint = "http://127.0.0.1:8765";
+input string   InpDashboardApiKey = "";
 input int      InpDashboardPushIntervalSec = 5;
 
 input group "Signal Filters";
@@ -470,6 +413,59 @@ input group "Logging";
 input int      InpLogLevel = 1;
 input int      InpLogVerbosity = 3;  // 0=SILENT, 1=ERRORS_ONLY, 2=WARNING, 3=NORMAL, 4=VERBOSE, 5=DEBUG
 input bool     InpLogDerivFamilyDetection = true;  // L7-013: Enable logging for Deriv family detection
+
+bool ValidateAutomationDemoGuard()
+{
+    if(!InpAutomationDemoOnly)
+        return true;
+    if(AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO)
+    {
+        Print("[AUTOMATION-DEMO] refusing non-demo account");
+        return false;
+    }
+    if(_Symbol != InpAutomationDemoSymbol)
+    {
+        PrintFormat("[AUTOMATION-DEMO] refusing chart symbol %s; expected %s",
+                    _Symbol, InpAutomationDemoSymbol);
+        return false;
+    }
+    PrintFormat("[AUTOMATION-DEMO] verified account and chart | symbol=%s", _Symbol);
+    return true;
+}
+
+bool ValidateAutomationDemoRuntime()
+{
+    if(!InpAutomationDemoOnly)
+        return true;
+    if(AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO)
+    {
+        Print("[AUTOMATION-DEMO] refusing non-demo account during runtime");
+        return false;
+    }
+    if(_Symbol != InpAutomationDemoSymbol)
+    {
+        PrintFormat("[AUTOMATION-DEMO] refusing runtime chart symbol %s; expected %s",
+                    _Symbol, InpAutomationDemoSymbol);
+        return false;
+    }
+    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+    if(bid <= 0.0 || ask <= 0.0 || ask < bid)
+    {
+        PrintFormat("[AUTOMATION-DEMO] refusing invalid quote | symbol=%s bid=%.5f ask=%.5f",
+                    _Symbol, bid, ask);
+        return false;
+    }
+    static datetime last_tick_log = 0;
+    datetime now = TimeCurrent();
+    if(last_tick_log == 0 || now - last_tick_log >= 30)
+    {
+        PrintFormat("[AUTOMATION-DEMO] tick verified | symbol=%s bid=%.5f ask=%.5f tick_time=%s",
+                    _Symbol, bid, ask, TimeToString(now, TIME_DATE | TIME_SECONDS));
+        last_tick_log = now;
+    }
+    return true;
+}
 
 //=== Shared config builder: maps all shared inputs into SOrchestratorConfig ===
 // Mode-specific fields (InpMaxRiskPerTrade, InpEnableAIMode, etc.) are set by
@@ -576,6 +572,7 @@ void PopulateSharedOrchestratorConfig(SOrchestratorConfig &config)
 
     // AI Engine settings (shared fields only; master toggles are mode-specific)
     config.pythonBridgeEndpoint = InpPythonBridgeEndpoint;
+    config.pythonBridgeAuthToken = InpPythonBridgeAuthToken;
     config.pythonBridgeRequestTimeoutMs = InpPythonBridgeRequestTimeoutMs;
     config.pythonBridgeHeartbeatTimeoutSec = InpPythonBridgeHeartbeatTimeoutSec;
     config.pythonBridgeMaxReconnectAttempts = InpPythonBridgeMaxReconnectAttempts;
@@ -588,6 +585,7 @@ void PopulateSharedOrchestratorConfig(SOrchestratorConfig &config)
 
     config.dashboardEnabled = InpDashboardEnabled;
     config.dashboardEndpoint = InpDashboardEndpoint;
+    config.dashboardApiKey = InpDashboardApiKey;
     config.dashboardPushIntervalSec = InpDashboardPushIntervalSec;
 
     config.enableLiveAuthorityGate = InpEnableLiveAuthorityGate;

@@ -1,15 +1,12 @@
-// Owns unresolved scalp-order confirmation state and reservations.
-// OnDealConfirmed() registers the filled position through the position tracker
-// and checks the reserved-budget ledger first so a late fill on a timed-out
-// order is still registered. CheckPendingAsyncOrders() moves timed-out orders
-// into the reserved-budget ledger (keyed by order ticket) instead of dropping
-// them, so the risk budget stays reserved until a final zero-fill outcome;
-// the ledger is re-checked on each timer pass and releases budget only then.
+// Owns unresolved scalp-order confirmation state and position observation.
+// Durable execution ownership stays in CTradeMgrAsyncExecutor; this tracker
+// only removes bookkeeping after exact broker terminal evidence.
 #property strict
 
 #ifndef CORE_SCALP_FAST_SCALP_ASYNC_TRACKER_MQH
 #define CORE_SCALP_FAST_SCALP_ASYNC_TRACKER_MQH
 
+#include "../Trading/TradeTypes.mqh"
 #include "FastScalpTypes.mqh"
 #include "FastScalpPositionTracker.mqh"
 
@@ -24,6 +21,104 @@ private:
    uint                        m_maxLatencyMs;         // Max acceptable latency
    double                      m_untrackedReservationPct;
    ulong                       m_expectedMagic;
+
+   static bool SameAnonymousIntent(const SAsyncTradeRequest &request,
+                                   const string &ownerTag,
+                                   const string &symbol,
+                                   const int direction,
+                                   const double lotSize,
+                                   const double stopLoss,
+                                   const double takeProfit)
+   {
+      double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+      double priceTolerance = (point > 0.0 && MathIsValidNumber(point)) ? point * 1e-6 : 1e-15;
+      ENUM_ORDER_TYPE orderType = (direction == 1) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+      bool lineageMatches = BuildAsyncBrokerLineage(ownerTag) == request.comment ||
+                            request.comment == "AsyncTrade";
+      return ownerTag != request.requestId && ownerTag != "" && lineageMatches &&
+             symbol == request.symbol && orderType == request.orderType &&
+             MathAbs(lotSize - request.lot) <= 1e-8 &&
+             MathAbs(stopLoss - request.sl) <= priceTolerance &&
+             MathAbs(takeProfit - request.tp) <= priceTolerance;
+   }
+
+   ulong ResolveAnonymousRequest(SAsyncTradeRequest &request)
+   {
+      ulong excludedTickets[];
+      ArrayResize(excludedTickets, 0);
+      int anonymousIntentCount = 1;
+      for(int i = 0; i < m_pendingAsyncCount; i++)
+      {
+         if(m_pendingAsync[i].orderTicket > 0)
+         {
+            int size = ArraySize(excludedTickets);
+            ArrayResize(excludedTickets, size + 1);
+            excludedTickets[size] = m_pendingAsync[i].orderTicket;
+         }
+         else if(SameAnonymousIntent(request,
+                                     m_pendingAsync[i].reservationOwnerTag,
+                                     m_pendingAsync[i].symbol,
+                                     m_pendingAsync[i].direction,
+                                     m_pendingAsync[i].lotSize,
+                                     m_pendingAsync[i].stopLoss,
+                                     m_pendingAsync[i].takeProfit))
+            anonymousIntentCount++;
+      }
+      for(int i = 0; i < m_reservedLedgerCount; i++)
+      {
+         if(m_reservedLedger[i].orderTicket > 0)
+         {
+            int size = ArraySize(excludedTickets);
+            ArrayResize(excludedTickets, size + 1);
+            excludedTickets[size] = m_reservedLedger[i].orderTicket;
+         }
+         else if(SameAnonymousIntent(request,
+                                     m_reservedLedger[i].reservationOwnerTag,
+                                     m_reservedLedger[i].symbol,
+                                     m_reservedLedger[i].direction,
+                                     m_reservedLedger[i].lotSize,
+                                     m_reservedLedger[i].stopLoss,
+                                     m_reservedLedger[i].takeProfit))
+            anonymousIntentCount++;
+      }
+      return FindUniqueAsyncOrderTicket(request, excludedTickets, anonymousIntentCount);
+   }
+
+   ulong ResolveAnonymousTicket(SScalpPendingAsync &pending)
+   {
+      if(pending.orderTicket > 0)
+         return pending.orderTicket;
+      SAsyncTradeRequest request;
+      request.requestId = pending.reservationOwnerTag;
+      request.symbol = pending.symbol;
+      request.orderType = (pending.direction == 1) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+      request.lot = pending.lotSize;
+      request.sl = pending.stopLoss;
+      request.tp = pending.takeProfit;
+      request.magic = m_expectedMagic;
+      request.submitTime = pending.submitTime;
+      request.comment = BuildAsyncBrokerLineage(pending.reservationOwnerTag);
+      pending.orderTicket = ResolveAnonymousRequest(request);
+      return pending.orderTicket;
+   }
+
+   ulong ResolveAnonymousTicket(SScalpReservedBudgetLedger &ledger)
+   {
+      if(ledger.orderTicket > 0)
+         return ledger.orderTicket;
+      SAsyncTradeRequest request;
+      request.requestId = ledger.reservationOwnerTag;
+      request.symbol = ledger.symbol;
+      request.orderType = (ledger.direction == 1) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+      request.lot = ledger.lotSize;
+      request.sl = ledger.stopLoss;
+      request.tp = ledger.takeProfit;
+      request.magic = m_expectedMagic;
+      request.submitTime = ledger.submitTime;
+      request.comment = BuildAsyncBrokerLineage(ledger.reservationOwnerTag);
+      ledger.orderTicket = ResolveAnonymousRequest(request);
+      return ledger.orderTicket;
+   }
 
    ulong ResolvePositionIdFromOrderHistory(const ulong orderTicket, const string &symbol) const
    {
@@ -151,7 +246,7 @@ public:
             m_pendingAsync[i].riskReservedPct != m_pendingAsync[i].riskReservedPct ||
             m_pendingAsync[i].riskReservedPct >= 1e308)
             return 1e100;
-          if(OrderSelect(m_pendingAsync[i].orderTicket) &&
+          if(m_pendingAsync[i].orderTicket > 0 && OrderSelect(m_pendingAsync[i].orderTicket) &&
              (ulong)OrderGetInteger(ORDER_MAGIC) == m_expectedMagic &&
              OrderGetString(ORDER_SYMBOL) == m_pendingAsync[i].symbol)
             continue;
@@ -160,9 +255,10 @@ public:
                                     (ulong)PositionGetInteger(POSITION_MAGIC) == m_expectedMagic &&
                                     PositionGetString(POSITION_SYMBOL) == m_pendingAsync[i].symbol;
          if(representedPosition ||
-            HasLivePositionForOrder(m_pendingAsync[i].orderTicket,
-                                    m_pendingAsync[i].symbol,
-                                    m_pendingAsync[i].submitTime))
+            (m_pendingAsync[i].orderTicket > 0 &&
+             HasLivePositionForOrder(m_pendingAsync[i].orderTicket,
+                                     m_pendingAsync[i].symbol,
+                                     m_pendingAsync[i].submitTime)))
             continue;
          riskPct += m_pendingAsync[i].riskReservedPct;
          if(riskPct >= 1e100 || riskPct != riskPct)
@@ -177,7 +273,7 @@ public:
             m_reservedLedger[i].riskReservedPct != m_reservedLedger[i].riskReservedPct ||
             m_reservedLedger[i].riskReservedPct >= 1e308)
             return 1e100;
-          if(OrderSelect(m_reservedLedger[i].orderTicket) &&
+          if(m_reservedLedger[i].orderTicket > 0 && OrderSelect(m_reservedLedger[i].orderTicket) &&
              (ulong)OrderGetInteger(ORDER_MAGIC) == m_expectedMagic &&
              OrderGetString(ORDER_SYMBOL) == m_reservedLedger[i].symbol)
             continue;
@@ -186,9 +282,10 @@ public:
                                     (ulong)PositionGetInteger(POSITION_MAGIC) == m_expectedMagic &&
                                     PositionGetString(POSITION_SYMBOL) == m_reservedLedger[i].symbol;
          if(representedPosition ||
-            HasLivePositionForOrder(m_reservedLedger[i].orderTicket,
-                                    m_reservedLedger[i].symbol,
-                                    m_reservedLedger[i].submitTime))
+            (m_reservedLedger[i].orderTicket > 0 &&
+             HasLivePositionForOrder(m_reservedLedger[i].orderTicket,
+                                     m_reservedLedger[i].symbol,
+                                     m_reservedLedger[i].submitTime)))
             continue;
          riskPct += m_reservedLedger[i].riskReservedPct;
          if(riskPct >= 1e100 || riskPct != riskPct)
@@ -216,9 +313,11 @@ public:
 // Track a pending async order after OrderSendAsync
    bool OnAsyncOrderSent(ulong orderTicket, string symbol, int direction,
                          double lotSize, double entryPrice, double sl, double tp,
-                         double riskReservedPct, const datetime requestSubmitTime = 0)
+                         double riskReservedPct, const datetime requestSubmitTime = 0,
+                         const string reservationOwnerTag = "")
    {
-      if(m_expectedMagic == 0 || orderTicket == 0 || symbol == "" || (direction != 1 && direction != -1) ||
+      if(m_expectedMagic == 0 || symbol == "" || (direction != 1 && direction != -1) ||
+         (orderTicket == 0 && reservationOwnerTag == "") ||
          !(lotSize > 0.0) || lotSize != lotSize || lotSize >= 1e308 ||
          !(entryPrice > 0.0) || entryPrice != entryPrice || entryPrice >= 1e308 ||
          !(sl > 0.0) || !(tp > 0.0) ||
@@ -232,11 +331,19 @@ public:
       }
 
       for(int i = 0; i < m_pendingAsyncCount; i++)
-         if(m_pendingAsync[i].orderTicket == orderTicket)
+      {
+         if((reservationOwnerTag != "" &&
+             m_pendingAsync[i].reservationOwnerTag == reservationOwnerTag) ||
+            (orderTicket > 0 && m_pendingAsync[i].orderTicket == orderTicket))
             return true;
+      }
       for(int i = 0; i < m_reservedLedgerCount; i++)
-         if(m_reservedLedger[i].orderTicket == orderTicket)
+      {
+         if((reservationOwnerTag != "" &&
+             m_reservedLedger[i].reservationOwnerTag == reservationOwnerTag) ||
+            (orderTicket > 0 && m_reservedLedger[i].orderTicket == orderTicket))
             return true;
+      }
 
       m_pendingAsync[m_pendingAsyncCount].orderTicket     = orderTicket;
       m_pendingAsync[m_pendingAsyncCount].symbol          = symbol;
@@ -248,6 +355,7 @@ public:
       m_pendingAsync[m_pendingAsyncCount].submitTime      = (requestSubmitTime > 0) ? requestSubmitTime : TimeCurrent();
       m_pendingAsync[m_pendingAsyncCount].sendTimestampMs = GetTickCount();
       m_pendingAsync[m_pendingAsyncCount].riskReservedPct = riskReservedPct;
+      m_pendingAsync[m_pendingAsyncCount].reservationOwnerTag = reservationOwnerTag;
       m_pendingAsync[m_pendingAsyncCount].confirmed       = false;
       m_pendingAsync[m_pendingAsyncCount].expired         = false;
       m_pendingAsync[m_pendingAsyncCount].representedPositionTicket = 0;
@@ -331,7 +439,10 @@ public:
             if(representedPositionTicket > 0)
                m_reservedLedger[i].representedPositionTicket = representedPositionTicket;
              if(registered)
+             {
                 m_reservedLedger[i].confirmed = true;
+                m_reservedLedger[i].reservationOwnerTag = "";
+             }
              PrintFormat("[SCALP-ASYNC-LEDGER-CONFIRMED] %s | %s | order=%I64u | deal=%I64u | position=%s | lot=%.2f - late fill registered, budget stays reserved",
                         m_reservedLedger[i].symbol,
                         m_reservedLedger[i].direction == 1 ? "BUY" : "SELL",
@@ -374,6 +485,7 @@ public:
                return;
             }
             m_pendingAsync[i].confirmed = true;
+            m_pendingAsync[i].reservationOwnerTag = "";
 
             PrintFormat("[SCALP-ASYNC-CONFIRMED] %s | %s | order=%I64u | deal=%I64u | position=tracked | lot=%.2f | latency=%u ms",
                         m_pendingAsync[i].symbol,
@@ -408,6 +520,13 @@ public:
       //--- 1. Pending async orders: expire, cancel, resolve against broker history
       for(int i = m_pendingAsyncCount - 1; i >= 0; i--)
       {
+         if(m_pendingAsync[i].orderTicket == 0)
+         {
+            ulong resolvedTicket = ResolveAnonymousTicket(m_pendingAsync[i]);
+            if(resolvedTicket > 0)
+               PrintFormat("[SCALP-ASYNC-ANONYMOUS-MATCHED] owner=%s | order=%I64u",
+                           m_pendingAsync[i].reservationOwnerTag, resolvedTicket);
+         }
          uint elapsedMs = nowMs - m_pendingAsync[i].sendTimestampMs;
 
          if(!m_pendingAsync[i].expired)
@@ -430,9 +549,7 @@ public:
              if((ulong)OrderGetInteger(ORDER_MAGIC) != m_expectedMagic ||
                 OrderGetString(ORDER_SYMBOL) != m_pendingAsync[i].symbol)
                 continue;
-             CancelLiveOrder(ticket, m_pendingAsync[i].symbol);
-            if(OrderSelect(ticket))
-               continue;
+             continue;
          }
 
           datetime historyFrom = (m_pendingAsync[i].submitTime > 3600) ?
@@ -488,29 +605,12 @@ public:
                          m_pendingAsync[i].symbol, ticket);
           }
 
+         m_pendingAsync[i].reservationOwnerTag = "";
          RemovePendingAsync(i);
       }
 
       //--- 2. Reserved-budget ledger: re-check quarantined orders against broker history
       RecheckReservedLedger(positionTracker);
-   }
-
-   void CancelLiveOrder(const ulong ticket, const string &symbol)
-   {
-      if(ticket == 0 || !OrderSelect(ticket) ||
-         (ulong)OrderGetInteger(ORDER_MAGIC) != m_expectedMagic ||
-         OrderGetString(ORDER_SYMBOL) != symbol)
-         return;
-
-      MqlTradeRequest request = {};
-      MqlTradeResult result = {};
-      request.action = TRADE_ACTION_REMOVE;
-      request.order = ticket;
-      request.symbol = symbol;
-      request.magic = m_expectedMagic;
-      if(!OrderSend(request, result) || result.retcode != TRADE_RETCODE_DONE)
-         PrintFormat("[SCALP-ASYNC-CANCEL] Ticket=%I64u cancel retcode=%u comment=%s",
-                     ticket, result.retcode, result.comment);
    }
 
    static bool IsTerminalOrderState(const ENUM_ORDER_STATE state)
@@ -592,8 +692,12 @@ public:
    bool MoveToReservedLedger(const SScalpPendingAsync &pending)
    {
       for(int i = 0; i < m_reservedLedgerCount; i++)
-         if(m_reservedLedger[i].orderTicket == pending.orderTicket)
-            return true;   // already quarantined
+      {
+         if((pending.orderTicket > 0 && m_reservedLedger[i].orderTicket == pending.orderTicket) ||
+            (pending.orderTicket == 0 && pending.reservationOwnerTag != "" &&
+             m_reservedLedger[i].reservationOwnerTag == pending.reservationOwnerTag))
+            return true;
+      }
 
       if(m_reservedLedgerCount >= ArraySize(m_reservedLedger))
       {
@@ -613,6 +717,7 @@ public:
       m_reservedLedger[idx].sendTimestampMs = pending.sendTimestampMs;
       m_reservedLedger[idx].quarantinedAtMs = GetTickCount();
       m_reservedLedger[idx].riskReservedPct = pending.riskReservedPct;
+      m_reservedLedger[idx].reservationOwnerTag = pending.reservationOwnerTag;
       m_reservedLedger[idx].confirmed       = pending.confirmed;
       m_reservedLedger[idx].released        = false;
       m_reservedLedger[idx].representedPositionTicket = pending.representedPositionTicket;
@@ -647,6 +752,14 @@ public:
             continue;
 
          ulong ticket = m_reservedLedger[i].orderTicket;
+         if(ticket == 0)
+         {
+            ticket = ResolveAnonymousTicket(m_reservedLedger[i]);
+            if(ticket == 0)
+               continue;
+            PrintFormat("[SCALP-ASYNC-ANONYMOUS-MATCHED] owner=%s | order=%I64u",
+                        m_reservedLedger[i].reservationOwnerTag, ticket);
+         }
          datetime historyFrom = (m_reservedLedger[i].submitTime > 3600) ?
                                 m_reservedLedger[i].submitTime - 3600 : 0;
          if(!HistorySelect(historyFrom, TimeCurrent() + 60) || !HistoryOrderSelect(ticket))
@@ -675,6 +788,7 @@ public:
             else
                PrintFormat("[SCALP-ASYNC-LEDGER-RECONCILED] %s | order=%I64u | historical fill is no longer an open position",
                            m_reservedLedger[i].symbol, ticket);
+            m_reservedLedger[i].reservationOwnerTag = "";
             RemoveFromReservedLedger(i);
             continue;
          }
@@ -684,6 +798,7 @@ public:
 
          PrintFormat("[SCALP-ASYNC-LEDGER-RELEASED] %s | order=%I64u | terminal zero fill - reservation reconciled",
                      m_reservedLedger[i].symbol, ticket);
+         m_reservedLedger[i].reservationOwnerTag = "";
          RemoveFromReservedLedger(i);
       }
    }

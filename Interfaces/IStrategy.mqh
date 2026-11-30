@@ -85,6 +85,8 @@ public:
                         // Default implementation does nothing - AI strategies should override
                         virtual bool InitializeAI(const string symbol, const ENUM_TIMEFRAMES timeframe, void* unifiedRiskManager) { return true; }
 
+    virtual bool IsStrategyHealthy(void) const { return true; }
+
                 // AI-specific degradation monitoring - default implementations for non-AI strategies
                 virtual bool IsDirectionDegenerate(void) const { return false; }
                 virtual double GetCalibratedWeight(double baseWeight) const { return baseWeight; }

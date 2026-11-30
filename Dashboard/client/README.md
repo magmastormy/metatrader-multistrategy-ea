@@ -18,7 +18,23 @@ npm install
 npm run dev
 ```
 
-The frontend connects to the WebSocket at `ws://<browser-host>:8765/ws`; Vite proxies API requests to the same local service. Run the frontend checks from `Dashboard/client`:
+The frontend connects to the WebSocket at `ws://<browser-host>:8765/ws`; Vite proxies API requests to the same local service. The service accepts only loopback hosts and configured local origins. Browser WebSocket authentication uses a subprotocol so the token is not placed in the URL.
+
+## Optional access token
+
+For a shared or untrusted local machine, set the same secret in the backend environment, the EA's `InpDashboardApiKey` input, and the frontend environment:
+
+```bash
+EA_DASHBOARD_TOKEN=your-local-secret python -m Dashboard.server.dashboard_server
+```
+
+```bash
+VITE_EA_DASHBOARD_TOKEN=your-local-secret npm run dev
+```
+
+`Dashboard/start.bat` forwards `EA_DASHBOARD_TOKEN` to Vite automatically. An empty token keeps local development mode; production deployments should configure one. The token is bundled into frontend builds, so use a dedicated dashboard token and never a broker or AI credential.
+
+Run the frontend checks from `Dashboard/client`:
 
 ```bash
 npm run build

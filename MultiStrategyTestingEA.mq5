@@ -771,6 +771,9 @@ CEAOrchestrator *g_orchestrator = NULL;
 // Expert Advisor Initialization
 int OnInit()
 {
+    if(!ValidateAutomationDemoGuard())
+        return INIT_FAILED;
+
     // Validate inputs first
         if(!ValidateInputs())
         {
@@ -860,6 +863,13 @@ int OnInit()
 
     // Replay async trade requests from persistence (restart recovery)
     g_orchestrator.GetTradeManager().ReplayAsyncTradeRequests();
+    if(!g_orchestrator.RestoreAsyncRiskReservations())
+    {
+        Print("[CRITICAL] Async ownership recovery incomplete - EA will not start");
+        delete g_orchestrator;
+        g_orchestrator = NULL;
+        return INIT_FAILED;
+    }
 
     // Restore engine states from open positions
     RestoreEngineStates();
@@ -905,6 +915,8 @@ void OnDeinit(const int reason)
 // Timer Handler
 void OnTimer()
 {
+    if(!ValidateAutomationDemoRuntime())
+        return;
     // Early exit during shutdown
     if(g_shuttingDown)
         return;
@@ -927,6 +939,9 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
     {
         g_orchestrator.GetTradeManager().ProcessTradeTransaction(trans, request, result);
 
+        if(trans.type == TRADE_TRANSACTION_DEAL_ADD)
+            g_orchestrator.ProcessScalpDealConfirmed(trans.deal, trans.order);
+
         // closed-trade feedback - per-strategy attribution/health
         // fan-out plus account-level learners (performance analytics, loss
         // guard, live-authority outcome recording).
@@ -937,6 +952,8 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
 // Expert Advisor Tick Handler
 void OnTick()
 {
+    if(!ValidateAutomationDemoRuntime())
+        return;
     if(g_orchestrator != NULL && g_orchestrator.GetSystemInitialized())
     {
         g_orchestrator.OnTick();

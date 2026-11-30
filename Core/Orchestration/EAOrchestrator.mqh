@@ -169,6 +169,12 @@ class CEAOrchestrator
     CConsensusCache             m_consensusCache;
     CFastScalpEngine            m_scalpEngine;
     CSpikeHunterEngine          m_spikeHunter;
+    ulong                      m_spikeTickCursors[];
+    int                        m_spikeTickCursorCounts[];
+    bool                       m_spikeFeedReady;
+    int                        m_spikeFeedSymbolCount;
+    uint                       m_spikeFeedLastPollMs;
+    datetime                   m_spikeBrokerUtcOffsetSec;
     CGridRecoveryEngine         m_gridRecovery;
     CATRScalpingEngine          m_atrScalping;
     CMultiAssetProfiler         m_multiAssetProfiler;
@@ -293,6 +299,8 @@ class CEAOrchestrator
         m_totalActivePositions(0),
         m_zeroSignalFallbackThreshold(20),
         m_lastCvarLogTime(0), m_shuttingDown(false), m_bridgesReady(false), m_lastPush(0),
+        m_spikeFeedReady(false), m_spikeFeedSymbolCount(0), m_spikeFeedLastPollMs(0),
+        m_spikeBrokerUtcOffsetSec(0),
         m_recoveryStateLoaded(false),
         m_savedEquityBaseline(0.0), m_savedPeakEquity(0.0),
         m_savedDDBreachCount(0), m_savedDDMax(0.0),
@@ -305,6 +313,10 @@ class CEAOrchestrator
         {
             ArrayResize(m_enterpriseManagers, 0);
         ArrayResize(m_enterpriseManagerSymbols, 0);
+        ArrayResize(m_spikeTickCursors, 0);
+        ArrayResize(m_spikeTickCursorCounts, 0);
+        m_spikeFeedReady = false;
+        m_spikeFeedSymbolCount = 0;
         ArrayResize(m_activePairs, 0);
         ArrayResize(m_dormantConsecutiveCount, 0);
         ArrayResize(m_dormantCooldownUntil, 0);
@@ -349,15 +361,7 @@ class CEAOrchestrator
         if(m_adxModifier != NULL) { delete m_adxModifier; m_adxModifier = NULL; }
         if(m_equityCurveManager != NULL) { delete m_equityCurveManager; m_equityCurveManager = NULL; }
 
-        if(m_pythonBridge != NULL) { m_pythonBridge.Shutdown(); delete m_pythonBridge; m_pythonBridge = NULL; }
         if(m_dashboardBridge != NULL) { m_dashboardBridge.Shutdown(); delete m_dashboardBridge; m_dashboardBridge = NULL; }
-
-        for(int i = 0; i < ArraySize(m_neuralNetStrategies); i++)
-        {
-            if(m_neuralNetStrategies[i] != NULL) { delete m_neuralNetStrategies[i]; m_neuralNetStrategies[i] = NULL; }
-        }
-        ArrayResize(m_neuralNetStrategies, 0);
-        ArrayResize(m_neuralNetStrategySymbols, 0);
 
         for(int i = 0; i < ArraySize(m_drawingManagers); i++)
         {
@@ -388,6 +392,15 @@ class CEAOrchestrator
         // (The scoreboard was written at the top of this method, before any teardown.)
 
         ReleaseEnterpriseManagers();
+        ReleaseNeuralNetStrategies();
+
+        if(m_pythonBridge != NULL)
+        {
+            m_pythonBridge.Shutdown();
+            delete m_pythonBridge;
+            m_pythonBridge = NULL;
+        }
+        g_pythonBridge = NULL;
 
         CStrategyRegistry* strategyRegistry = m_registryAggregator.GetStrategyRegistry();
         if(strategyRegistry != NULL)
@@ -487,24 +500,14 @@ void PersistRiskRuntimeState(const bool force)
 
 void CleanupOnInitFailure()
 {
-    // Must mirror every release Shutdown() performs; init can fail after those objects exist.
+    m_shuttingDown = true;
+    m_systemInitialized = false;
+    m_tradingEnabled = false;
+    m_dependenciesValid = false;
 
-    m_mathEngineHub.ReleaseAll();
-
-    // EA-owned position-sizing modifiers (PositionSizer holds non-owning refs)
-    if(m_positionSizer.IsInitialized())
-        m_positionSizer.ClearModifiers();
-    if(m_bayesianKellyModifier != NULL) { delete m_bayesianKellyModifier; m_bayesianKellyModifier = NULL; }
-    if(m_equityCurveLotModifier != NULL) { delete m_equityCurveLotModifier; m_equityCurveLotModifier = NULL; }
-    if(m_adxModifier != NULL) { delete m_adxModifier; m_adxModifier = NULL; }
-    if(m_equityCurveManager != NULL) { delete m_equityCurveManager; m_equityCurveManager = NULL; }
-
-    for(int i = 0; i < ArraySize(m_neuralNetStrategies); i++)
-    {
-        if(m_neuralNetStrategies[i] != NULL) { delete m_neuralNetStrategies[i]; m_neuralNetStrategies[i] = NULL; }
-    }
-    ArrayResize(m_neuralNetStrategies, 0);
-    ArrayResize(m_neuralNetStrategySymbols, 0);
+    CleanupAISubsystems();
+    ReleaseEnterpriseManagers();
+    ReleaseNeuralNetStrategies();
 
     for(int i = 0; i < ArraySize(m_drawingManagers); i++)
     {
@@ -513,32 +516,40 @@ void CleanupOnInitFailure()
     ArrayResize(m_drawingManagers, 0);
     ArrayResize(m_drawingManagerSymbols, 0);
 
+    m_mathEngineHub.ReleaseAll();
+
+    if(m_positionSizer.IsInitialized())
+        m_positionSizer.ClearModifiers();
+    if(m_bayesianKellyModifier != NULL) { delete m_bayesianKellyModifier; m_bayesianKellyModifier = NULL; }
+    if(m_equityCurveLotModifier != NULL) { delete m_equityCurveLotModifier; m_equityCurveLotModifier = NULL; }
+    if(m_adxModifier != NULL) { delete m_adxModifier; m_adxModifier = NULL; }
+    if(m_equityCurveManager != NULL) { delete m_equityCurveManager; m_equityCurveManager = NULL; }
+
     m_spikeHunter.Deinit();
     m_gridRecovery.Deinit();
     m_atrScalping.Deinit();
     m_tradeManager.Deinit();
     m_scalpCache.Cleanup();
 
-    // RegistryAggregator owns the strategy registry and the other sub-registries
     m_registryAggregator.Deinitialize();
-
-    CleanupAISubsystems();
-
     CEnhancedErrorHandler::DestroyInstance();
 
-    if(CheckPointer(m_pythonBridge) == POINTER_DYNAMIC)
+    if(m_pythonBridge != NULL)
     {
+        m_pythonBridge.Shutdown();
         delete m_pythonBridge;
         m_pythonBridge = NULL;
     }
+    g_pythonBridge = NULL;
 
-    if(CheckPointer(m_dashboardBridge) == POINTER_DYNAMIC)
+    if(m_dashboardBridge != NULL)
     {
+        m_dashboardBridge.Shutdown();
         delete m_dashboardBridge;
         m_dashboardBridge = NULL;
     }
 
-    if(CheckPointer(m_signalDiagnostics) == POINTER_DYNAMIC)
+    if(m_signalDiagnostics != NULL)
     {
         m_signalDiagnostics.Shutdown();
         delete m_signalDiagnostics;
@@ -547,6 +558,38 @@ void CleanupOnInitFailure()
 }
 
 void InitializeStrategyConfigs() { CStrategyConfigBuilder::Initialize(m_config); }
+
+bool InitializePythonBridge()
+{
+    m_pythonBridge = NULL;
+    g_pythonBridge = NULL;
+    if(m_config.pythonBridgeMode == PYTHON_BRIDGE_OFF)
+        return true;
+
+    m_pythonBridge = new CPythonBridge();
+    if(m_pythonBridge == NULL)
+    {
+        Print("[PYTHON-BRIDGE] WARNING: Allocation failed; bridge-dependent strategies remain unavailable");
+        return false;
+    }
+    g_pythonBridge = m_pythonBridge;
+
+    if(!m_pythonBridge.Initialize(
+        m_config.pythonBridgeEndpoint,
+        m_config.pythonBridgeMode,
+        m_config.pythonBridgeRequestTimeoutMs,
+        m_config.pythonBridgeHeartbeatTimeoutSec,
+        m_config.pythonBridgeMaxReconnectAttempts,
+        m_config.pythonBridgeReconnectBackoffMs,
+        m_config.pythonBridgeAuthToken))
+    {
+        Print("[PYTHON-BRIDGE] WARNING: Initialization failed; traditional strategies remain available");
+        return false;
+    }
+    if(!m_pythonBridge.SendHeartbeat())
+        Print("[PYTHON-BRIDGE] WARNING: Initial health check failed; bridge-dependent strategies remain unavailable");
+    return true;
+}
 
 // Initialize from config only: the orchestrator creates and owns every manager.
 bool Initialize(const SOrchestratorConfig& config)
@@ -655,6 +698,17 @@ if(!m_registryAggregator.Initialize())
 
 ApplyCatalogWeightOverrides();
 
+bool strategyFlags[];
+BuildStrategyFlags(strategyFlags);
+CStrategyRegistry* strategyRegistry = m_registryAggregator.GetStrategyRegistry();
+if(!BuildStrategyRegistry(strategyFlags))
+{
+    CleanupOnInitFailure();
+    return false;
+}
+
+InitializePythonBridge();
+
 if(!InitializeEnterpriseManagers())
 {
     CleanupOnInitFailure();
@@ -662,41 +716,56 @@ if(!InitializeEnterpriseManagers())
 }
 
 if(!InitializeAISubsystems())
+    Print("[AI] WARNING: Optional AI initialization incomplete; continuing with every healthy voter");
+
+ReconcileStrategyRegistry();
+ENUM_EA_MODE effectiveMode = ResolveEffectiveEAMode();
+strategyRegistry = m_registryAggregator.GetStrategyRegistry();
+if(strategyRegistry != NULL && effectiveMode != strategyRegistry.GetMode())
 {
-    Print("[CRITICAL] AI subsystem initialization failed");
+    PrintFormat("[STRATEGY-REGISTRY] Requested mode=%s degraded to %s based on active strategy availability",
+                EAModeToString(m_config.eaMode), EAModeToString(effectiveMode));
+    strategyRegistry.SetMode(effectiveMode);
+}
+
+if(m_config.strictEAMode && effectiveMode != m_config.eaMode)
+{
+    PrintFormat("[CRITICAL] Strict EA Mode enabled but mode degraded from %s to %s",
+                EAModeToString(m_config.eaMode), EAModeToString(effectiveMode));
     CleanupOnInitFailure();
     return false;
 }
 
-bool strategyFlags[];
-BuildStrategyFlags(strategyFlags);
-CStrategyRegistry* strategyRegistry = m_registryAggregator.GetStrategyRegistry();
-if(strategyRegistry != NULL)
-strategyRegistry.Reset();
-if(!BuildStrategyRegistry(strategyFlags))
+m_liveAuthority.Configure(effectiveMode,
+                          m_config.aiStandaloneMinConfidence,
+                          m_config.aiBootstrapRiskMultiplier,
+                          2,
+                          m_config.authorityMinExpectancyR,
+                          m_config.authorityMinProfitFactor,
+                          m_config.authorityMinSamples,
+                          m_config.authorityMinCostScore,
+                          m_config.authorityMinReadinessScore,
+                          m_config.authorityMinContextScore,
+                          m_config.aiPromotedRiskMultiplier);
+
+for(int mi = 0; mi < ArraySize(m_enterpriseManagers); mi++)
 {
+    if(m_enterpriseManagers[mi] != NULL)
+        m_enterpriseManagers[mi].SyncEnabledWithRegistry();
+}
+ReconcileStrategyRegistry();
+
+if(m_config.eaMode == EA_MODE_AI_ONLY && !HasHealthyAILiveVoter())
+{
+    Print("[CRITICAL] AI_ONLY requested but no healthy, enabled, live-voting AI strategy is available");
     CleanupOnInitFailure();
     return false;
 }
+
+if(strategyRegistry != NULL)
+    PrintFormat("[STRATEGY-REGISTRY] %s", strategyRegistry.BuildStatusReport());
 LogAIRuntimeTopology();
 LogPositionLifecycleConfig();
-
-// new can return NULL under memory pressure - guard instead of dereferencing.
-m_pythonBridge = new CPythonBridge();
-if(m_pythonBridge == NULL)
-{
-    Print("[CRITICAL] Python Bridge allocation FAILED");
-    CleanupOnInitFailure();
-    return false;
-}
-m_pythonBridge.Initialize(
-m_config.pythonBridgeEndpoint,
-m_config.pythonBridgeMode,
-m_config.pythonBridgeRequestTimeoutMs,
-m_config.pythonBridgeHeartbeatTimeoutSec,
-m_config.pythonBridgeMaxReconnectAttempts,
-m_config.pythonBridgeReconnectBackoffMs
-);
 
 m_dashboardBridge = new CDashboardBridge();
 if(m_dashboardBridge == NULL)
@@ -709,7 +778,8 @@ m_dashboardBridge.Initialize(
 m_config.dashboardEndpoint,
 m_config.dashboardEnabled,
 m_config.dashboardPushIntervalSec,
-1000
+1000, 5000,
+m_config.dashboardApiKey
 );
 // No SetEnabled here: a second writer re-enabled the bridge after Initialize had already decided
 // from the same input, so a "disabled by configuration" line was followed by 1208 failed pushes in
@@ -752,14 +822,6 @@ if(!InitializeComponents())
 
     m_systemInitialized = true;
     m_tradingEnabled = true;
-
-    // AutoRegisterStrategies ran before BuildStrategyRegistry populated the registry, so
-    // strategies were locked disabled against an empty registry; re-apply its state now.
-    for(int mi = 0; mi < ArraySize(m_enterpriseManagers); mi++)
-    {
-        if(m_enterpriseManagers[mi] != NULL)
-            m_enterpriseManagers[mi].SyncEnabledWithRegistry();
-    }
 
     // Restore per-row performance history after the roster is populated and reconciled, so the
     // bounded singleton health scores do not reset to their 0.55 prior on every restart.
@@ -842,6 +904,7 @@ bool InitializeSubsystems()
         Print("[CRITICAL] UnifiedRiskManager failed to initialize!");
         return false;
     }
+    m_tradeManager.SetExecutionRiskManager(&m_unifiedRiskManager);
 
     // Applied only after the risk manager reset breakers/halts; restoring earlier gets overwritten.
     RestoreRiskRuntimeState();
@@ -867,9 +930,10 @@ bool InitializeSubsystems()
     sizingParams.volatilityLookback = m_config.positionSizerVolatilityLookback;
     sizingParams.equityCurveLookback = m_config.positionSizerEquityCurveLookback;
 
-    if(!m_positionSizer.SetParameters(sizingParams))
+    if(!m_positionSizer.Initialize(sizingParams))
     {
-        Print("[CRITICAL] PositionSizer initialization FAILED �?will use min lot fallback!");
+        Print("[CRITICAL] PositionSizer initialization FAILED");
+        return false;
     }
 else
 {
@@ -1193,16 +1257,44 @@ if(m_config.spikeHunterEnabled)
     spikeConfig.alertThrottleSeconds     = m_config.spikeHunterAlertThrottle;
     spikeConfig.minConfluence            = m_config.spikeHunterMinConfluence;
 
+    m_spikeFeedReady = false;
+    m_spikeFeedSymbolCount = 0;
+    m_spikeBrokerUtcOffsetSec = TimeCurrent() - TimeGMT();
     if(m_spikeHunter.Init(spikeConfig, (int)m_config.magicNumber, &m_positionSizer,
                           &m_unifiedRiskManager, &m_tradeManager))
     {
+        ArrayResize(m_spikeTickCursors, m_managerCount);
+        ArrayResize(m_spikeTickCursorCounts, m_managerCount);
+        ArrayInitialize(m_spikeTickCursors, 0);
+        ArrayInitialize(m_spikeTickCursorCounts, 0);
+        m_spikeFeedSymbolCount = 0;
         for(int i = 0; i < m_managerCount; i++)
         {
-            if(m_enterpriseManagerSymbols[i] != "")
-            m_spikeHunter.AddSymbol(m_enterpriseManagerSymbols[i]);
+            if(m_enterpriseManagerSymbols[i] != "" && m_spikeHunter.AddSymbol(m_enterpriseManagerSymbols[i]))
+            {
+                m_spikeFeedSymbolCount++;
+                MqlTick latestTick;
+                if(SymbolInfoTick(m_enterpriseManagerSymbols[i], latestTick))
+                {
+                    m_spikeTickCursors[i] = (ulong)latestTick.time_msc;
+                    MqlTick startupTicks[];
+                    int startupCount = CopyTicks(m_enterpriseManagerSymbols[i], startupTicks,
+                                                 COPY_TICKS_ALL, 0, 256);
+                    int latestTickCount = 1;
+                    for(int startupIdx = startupCount - 1; startupIdx >= 0; startupIdx--)
+                    {
+                        if((ulong)startupTicks[startupIdx].time_msc != (ulong)latestTick.time_msc)
+                            break;
+                        latestTickCount++;
+                    }
+                    m_spikeTickCursorCounts[i] = latestTickCount;
+                }
+            }
         }
-        Print("[SPIKE-HUNTER] Initialized with ", m_managerCount, " symbols",
-              " | PARKED: not wired into the tick loop (documented-dormant; ProcessTick has no caller)");
+        m_spikeFeedReady = (m_spikeFeedSymbolCount > 0);
+        Print("[SPIKE-HUNTER] Initialized with ", m_spikeFeedSymbolCount, " registered symbols",
+              " | real broker tick feed ", m_spikeFeedReady ? "ENABLED" : "DISABLED",
+              " | startup backlog excluded");
     }
 else
 Print("[SPIKE-HUNTER] Initialization FAILED");
@@ -1370,20 +1462,20 @@ Print("[ATR-SCALP] Initialization FAILED");
 }
 }
 
-// three engines take an enable input that defaults ON, initialize, register their
-// symbols and deinit -- and have no tick-loop caller, so they open nothing. Each prints its own
-// PARKED line above, but the "[INIT] ... enabled" lines around them read as live trading, so name
-// the whole set once with the input responsible for each.
+// GridRecovery and ATRScalping still have no tick-loop caller. SpikeHunter is driven separately
+// from bounded broker tick history, so it must not be reported as parked.
 string parkedEngines = "";
-if(m_config.spikeHunterEnabled)
-parkedEngines += (parkedEngines == "" ? "" : ", ") + "SPIKE-HUNT (InpSpikeHunterEnabled)";
 if(m_config.gridRecoveryEnabled)
 parkedEngines += (parkedEngines == "" ? "" : ", ") + "GRID-RECOVERY (InpGridRecoveryEnabled)";
 if(m_config.atrScalpingEnabled)
 parkedEngines += (parkedEngines == "" ? "" : ", ") + "ATR-SCALP (InpATRScalpingEnabled)";
-PrintFormat("[ENGINE-STATUS] tick-loop driver: %s | initialized but parked, no ProcessTick caller, opens zero trades: %s",
-            m_config.enableScalpEngine ? "FAST-SCALP" : "none",
-            parkedEngines == "" ? "none" : parkedEngines);
+if(m_config.spikeHunterEnabled && !m_spikeFeedReady)
+    parkedEngines += (parkedEngines == "" ? "" : ", ") + "SPIKE-HUNT (initialization or symbol registration failed)";
+string tickLoopDrivers = m_config.enableScalpEngine ? "FAST-SCALP" : "none";
+if(m_spikeFeedReady && m_spikeFeedSymbolCount > 0)
+    tickLoopDrivers = tickLoopDrivers == "none" ? "SPIKE-HUNT" : tickLoopDrivers + "+SPIKE-HUNT";
+PrintFormat("[ENGINE-STATUS] tick-loop drivers: %s | initialized but parked, no ProcessTick caller, opens zero trades: %s",
+            tickLoopDrivers, parkedEngines == "" ? "none" : parkedEngines);
 
 m_diagnosticsManager.SetDerivProfiler(m_multiAssetProfiler.GetDerivProfiler());
 m_diagnosticsManager.SetMultiAssetProfiler(&m_multiAssetProfiler);
@@ -1638,7 +1730,7 @@ bool InitializeEnterpriseManagers()
         BuildStrategyFlagsForSymbol(symbol, globalStrategyFlags, symbolStrategyFlags);
 
         if(CountEffectiveIndicatorStrategiesForSymbol(symbolStrategyFlags) <= 0 &&
-        stratReg != NULL && stratReg.GetActiveAICount() <= 0)
+        stratReg != NULL && stratReg.GetEligibleAICount() <= 0)
         {
             Print("[ENTERPRISE] Skipping ", symbol, " because no strategies remain after symbol-class profiling.");
             continue;
@@ -1993,13 +2085,21 @@ bool InitializeEnterpriseManagerForSymbol(const string symbol, bool& strategyFla
     }
 
     double validatorHardSpreadCutoff = MathMax(m_config.hardSpreadCutoffPoints, symbolEntrySpreadLimit);
+    const bool volumeEnginesAllowed =
+        !COrchestratorSymbolClassifier::IsSyntheticIndexSymbolName(symbol);
+    const bool effectiveOFI = m_config.enableOFIProxy && volumeEnginesAllowed;
+    const bool effectiveVPIN = m_config.enableVPINFilter && volumeEnginesAllowed;
     manager.SetValidatorConfig(MathMax(0.0, MathMin(1.0, m_config.validatorIntrabarMinQuality)),
                                MathMax(0.0, MathMin(1.0, m_config.validatorNewBarMinQuality)),
                                validatorHardSpreadCutoff,
-                               m_config.enableOFIProxy,
-                               m_config.enableVPINFilter,
+                               effectiveOFI,
+                               effectiveVPIN,
                                VALIDATOR_BASE_SPREAD_ATR_RATIO,
-                               VALIDATOR_SYNTHETIC_SPREAD_ATR_RATIO);
+                               VALIDATOR_SYNTHETIC_SPREAD_ATR_RATIO,
+                               m_config.atrCrisisRatioThreshold,
+                               m_config.atrCrisisRatioThresholdSynthetic,
+                               m_config.atrCrisisRatioThresholdVolatility,
+                               m_config.atrCrisisRatioThresholdDefault);
     PrintFormat("[VALIDATOR-CONFIG] %s | quality_newbar=%.3f quality_intrabar=%.3f | hard_spread_cutoff=%.1fpts (input=%.1f entry_max=%.1f symbol_limit=%.1f) | OFI=%s VPIN=%s | spread_atr=%.2f/%.2f",
                 symbol,
                 MathMax(0.0, MathMin(1.0, m_config.validatorIntrabarMinQuality)),
@@ -2008,8 +2108,8 @@ bool InitializeEnterpriseManagerForSymbol(const string symbol, bool& strategyFla
                 m_config.hardSpreadCutoffPoints,
                 m_config.maxEntrySpreadPoints,
                 symbolEntrySpreadLimit,
-                m_config.enableOFIProxy ? "ON" : "OFF",
-                m_config.enableVPINFilter ? "ON" : "OFF",
+                effectiveOFI ? "ON" : "OFF",
+                effectiveVPIN ? "ON" : "OFF",
                 VALIDATOR_BASE_SPREAD_ATR_RATIO,
                 VALIDATOR_SYNTHETIC_SPREAD_ATR_RATIO);
     PrintFormat("[ENTERPRISE-CONFIG] %s | class=%s | profile=%s | trend_filter=%s | quorum_threshold=%.2f | min_live_voters=%d | support_floor_newbar=%.2f | support_floor_intrabar=%.2f | intrabar_dynamic_quorum_input=%s | pipeline_min_conf=%.2f | validator_arms=spread_cutoff+exogenous_atr+quality+ofi+vpin | quality_floor_newbar=%.2f quality_floor_intrabar=%.2f | deadlock_diag_interval=%ds | intrabar_conf_cap=%.2f",
@@ -2085,9 +2185,8 @@ bool InitializeEnterpriseManagerForSymbol(const string symbol, bool& strategyFla
 // PERIOD_CURRENT in a row means that strategy inherits the base timeframe.
 string momTf  = (m_config.strategyTimeframes[0] == PERIOD_CURRENT ? "inherit" : EnumToString(m_config.strategyTimeframes[0]));
 string candTf = (m_config.strategyTimeframes[4] == PERIOD_CURRENT ? "inherit" : EnumToString(m_config.strategyTimeframes[4]));
-// Registered rows, not enabled ones: AutoRegisterStrategies locks every row disabled against a registry
-// that is still empty, so an enabled count here reads 0 for every symbol; the truth is one line per
-// symbol from SyncEnabledWithRegistry's enabled=/liveVoting= summary.
+// The registry is populated before manager construction. AutoRegisterStrategies can therefore
+// enforce eligibility immediately; SyncEnabledWithRegistry reports the reconciled live state.
 PrintFormat("[ENTERPRISE] Manager initialized for %s | registered=%d | profile=%s | baseTF=chart(%s) | tfOverride Momentum=%s Candlestick=%s",
             symbol, manager.GetStrategyCount(), symbolProfile,
             EnumToString((ENUM_TIMEFRAMES)Period()), momTf, candTf);
@@ -2251,41 +2350,75 @@ bool BuildStrategyRegistry(const bool& strategyFlags[])
     strategyRegistry.RegisterDefinition("Python Bridge AI", STRATEGY_AI_ENHANCED, true,
     (aiBaseEnabled && m_config.enablePythonBridgeAI), false, 1.50);
 
-    ENUM_EA_MODE effectiveMode = ResolveEffectiveEAMode();
-    if(effectiveMode != strategyRegistry.GetMode())
-    {
-        PrintFormat("[STRATEGY-REGISTRY] Requested mode=%s degraded to %s based on active strategy availability",
-        EAModeToString(m_config.eaMode),
-        EAModeToString(effectiveMode));
-        strategyRegistry.SetMode(effectiveMode);
-    }
-
-    // Strict EA mode: refuse to start when the requested mode degraded
-    if(m_config.strictEAMode && effectiveMode != m_config.eaMode)
-    {
-        PrintFormat("[CRITICAL] Strict EA Mode enabled but mode degraded from %s to %s",
-        EAModeToString(m_config.eaMode), EAModeToString(effectiveMode));
-        return false;
-    }
-
-    // The live-authority gate must be configured explicitly once mode resolution has settled;
-    // otherwise it runs on constructor defaults and ignores eaMode and aiStandaloneMinConfidence.
-    // otherwise it runs on constructor defaults and ignores every InpAuthority* input.
-    // authorityMinConfluence is the only threshold here without a config field.
-    m_liveAuthority.Configure(effectiveMode,
-                              m_config.aiStandaloneMinConfidence,
-                              m_config.aiBootstrapRiskMultiplier,
-                              2,   // authorityMinConfluence
-                              m_config.authorityMinExpectancyR,
-                              m_config.authorityMinProfitFactor,
-                              m_config.authorityMinSamples,
-                              m_config.authorityMinCostScore,
-                              m_config.authorityMinReadinessScore,
-                              m_config.authorityMinContextScore,
-                              m_config.aiPromotedRiskMultiplier);
-
     PrintFormat("[STRATEGY-REGISTRY] %s", strategyRegistry.BuildStatusReport());
     return true;
+}
+
+void ReconcileStrategyRegistry()
+{
+    CStrategyRegistry* strategyRegistry = m_registryAggregator.GetStrategyRegistry();
+    if(strategyRegistry == NULL)
+        return;
+
+    for(int descriptorIndex = 0; descriptorIndex < strategyRegistry.GetDescriptorCount(); descriptorIndex++)
+    {
+        SStrategyDescriptor descriptor;
+        if(!strategyRegistry.GetDescriptor(descriptorIndex, descriptor))
+            continue;
+
+        bool registered = false;
+        bool healthy = false;
+        for(int managerIndex = 0; managerIndex < ArraySize(m_enterpriseManagers); managerIndex++)
+        {
+            CEnterpriseStrategyManager* manager = m_enterpriseManagers[managerIndex];
+            if(manager == NULL)
+                continue;
+            for(int strategyIndex = 0; strategyIndex < manager.GetStrategyCount(); strategyIndex++)
+            {
+                if(manager.GetStrategyName(strategyIndex) != descriptor.name)
+                    continue;
+                registered = true;
+                IStrategy* strategy = manager.GetStrategyPtr(strategyIndex);
+                if(strategy != NULL && strategy.IsStrategyHealthy())
+                    healthy = true;
+            }
+        }
+
+        strategyRegistry.MarkRegistered(descriptor.name, registered, descriptor.failReason);
+        strategyRegistry.MarkInitialized(descriptor.name, registered);
+        strategyRegistry.MarkHealthy(descriptor.name, healthy);
+    }
+}
+
+bool HasHealthyAILiveVoter()
+{
+    CStrategyRegistry* strategyRegistry = m_registryAggregator.GetStrategyRegistry();
+    if(strategyRegistry == NULL)
+        return false;
+
+    for(int managerIndex = 0; managerIndex < ArraySize(m_enterpriseManagers); managerIndex++)
+    {
+        CEnterpriseStrategyManager* manager = m_enterpriseManagers[managerIndex];
+        if(manager == NULL)
+            continue;
+        for(int strategyIndex = 0; strategyIndex < manager.GetStrategyCount(); strategyIndex++)
+        {
+            if(!manager.IsStrategyEnabled(strategyIndex) ||
+               !manager.IsStrategyLiveVotingEnabled(strategyIndex))
+                continue;
+
+            SStrategyDescriptor descriptor;
+            if(!strategyRegistry.GetDescriptorByName(manager.GetStrategyName(strategyIndex), descriptor) ||
+               !descriptor.isAI || !strategyRegistry.IsStrategyEligible(descriptor.name))
+                continue;
+
+            IStrategy* strategy = manager.GetStrategyPtr(strategyIndex);
+            if(strategy != NULL && strategy.IsEnabled() && strategy.ValidateParameters() &&
+               strategy.IsStrategyHealthy())
+                return true;
+        }
+    }
+    return false;
 }
 
 void LogAIRuntimeTopology()
@@ -2395,7 +2528,7 @@ void ReleaseNeuralNetStrategies()
 
                 nn.SetOnlineTrainingEnabled(m_config.enableNNOnlineTraining);
                 nn.SetWeightMutationEnabled(m_config.enableNNWeightMutation);
-                nn.SetConfidenceThreshold(ResolveAIRuntimeVoteThreshold(ResolveEffectiveEAMode()));
+                nn.SetConfidenceThreshold(ResolveAIRuntimeVoteThreshold(m_config.eaMode));
 
                 if(!nn.Initialize(symbol, tf))
                 {
@@ -2454,15 +2587,7 @@ void ReleaseNeuralNetStrategies()
             case CAT_AI_PYTHON_BRIDGE:
             {
                 CPythonBridgeAIStrategyAdapter* pAdapter = (CPythonBridgeAIStrategyAdapter*)adapter;
-
-                // Set Python Bridge reference BEFORE initialization
                 pAdapter.SetPythonBridge(m_pythonBridge);
-
-                if(!pAdapter.InitializeAI(symbol, tf, NULL))
-                {
-                    Print("[AI-MODE] Python Bridge AI adapter initialization failed for ", symbol);
-                    return false;
-                }
                 return true;
             }
 
@@ -2509,9 +2634,6 @@ void ReleaseNeuralNetStrategies()
             return false;
         }
 
-        if(stratRegLocal != NULL)
-            stratRegLocal.MarkRegistered(name, true);
-
         if(k == CAT_AI_ONNX)
             m_onnxInit.RegisterSuccess();
 
@@ -2525,6 +2647,7 @@ void ReleaseNeuralNetStrategies()
         BuildStrategyCatalog();
 
         CEnterpriseStrategyManager* symbolManager = GetEnterpriseManagerForSymbol(symbol);
+        CStrategyRegistry* strategyRegistry = m_registryAggregator.GetStrategyRegistry();
         if(symbolManager == NULL)
         {
             Print("[AI-MODE] Skipping AI adapter initialization; no strategy manager for ", symbol);
@@ -2535,6 +2658,8 @@ void ReleaseNeuralNetStrategies()
         for(int i = 0; i < g_strategyCatalogCount; i++)
         {
             if(g_strategyCatalog[i].kind != CAT_KIND_AI)
+                continue;
+            if(strategyRegistry != NULL && !strategyRegistry.IsStrategyEligible(g_strategyCatalog[i].name))
                 continue;
 
             const ENUM_CATALOG_AI k = g_strategyCatalog[i].aiKind;
@@ -2621,6 +2746,7 @@ void ReleaseEnterpriseManagers()
     }
     ArrayResize(m_enterpriseManagers, 0);
     ArrayResize(m_enterpriseManagerSymbols, 0);
+    ArrayResize(m_spikeTickCursors, 0);
 }
 
 void OnTick()
@@ -2687,11 +2813,175 @@ void OnTick()
     }
 }
 
+string BuildDashboardStrategiesJson()
+{
+    string json = "\"strategies\":[";
+    int added = 0;
+    for(int managerIndex = 0; managerIndex < m_managerCount; managerIndex++)
+    {
+        CEnterpriseStrategyManager* manager = m_enterpriseManagers[managerIndex];
+        if(manager == NULL)
+            continue;
+        string symbol = manager.GetManagedSymbol();
+        for(int strategyIndex = 0; strategyIndex < manager.GetStrategyCount(); strategyIndex++)
+        {
+            bool enabled = manager.IsStrategyEnabled(strategyIndex);
+            bool voting = manager.IsStrategyLiveVotingEnabled(strategyIndex);
+            string mode = !enabled ? "OFF" : (voting ? "ACTIVE" : "SHADOW");
+            if(added > 0) json += ",";
+            string strategyName = manager.GetStrategyName(strategyIndex);
+            json += "{";
+            json += "\"name\":\"" + CDashBridgeJson::EscapeJsonString(strategyName) + "\",";
+            json += "\"symbol\":\"" + CDashBridgeJson::EscapeJsonString(symbol) + "\",";
+            json += "\"role\":\"" + StrategyRoleToString((ENUM_STRATEGY_ROLE)manager.GetStrategyRole(strategyIndex)) + "\",";
+            json += "\"mode\":\"" + mode + "\",";
+            json += "\"weight\":" + DoubleToString(manager.GetStrategyWeight(strategyIndex), 4);
+            json += "}";
+            added++;
+        }
+    }
+    return json + "]";
+}
+
+string BuildDashboardConsensusJson()
+{
+    string json = "\"consensus\":{\"symbols\":{";
+    int added = 0;
+    for(int managerIndex = 0; managerIndex < m_managerCount; managerIndex++)
+    {
+        CEnterpriseStrategyManager* manager = m_enterpriseManagers[managerIndex];
+        if(manager == NULL)
+            continue;
+        SConsensusDecisionContext context;
+        manager.GetLastDecisionContextValue(context);
+        if(context.signal == TRADE_SIGNAL_NONE || context.symbol == "")
+            continue;
+        string symbol = manager.GetManagedSymbol();
+        int activeVoters = 0;
+        for(int strategyIndex = 0; strategyIndex < manager.GetStrategyCount(); strategyIndex++)
+        {
+            if(manager.IsStrategyEnabled(strategyIndex) && manager.IsStrategyLiveVotingEnabled(strategyIndex))
+                activeVoters++;
+        }
+        if(added > 0) json += ",";
+        json += "\"" + CDashBridgeJson::EscapeJsonString(symbol) + "\":{";
+        json += "\"last_signal\":\"" + TradeSignalToString(context.signal) + "\",";
+        json += "\"confidence\":" + DoubleToString(context.confidence, 4) + ",";
+        json += "\"buy_score\":" + DoubleToString(context.buyScore, 4) + ",";
+        json += "\"sell_score\":" + DoubleToString(context.sellScore, 4) + ",";
+        json += "\"quorum_met\":true,";
+        json += "\"veto_code\":\"" + CDashBridgeJson::EscapeJsonString(context.vetoCode) + "\",";
+        json += "\"active_strategies\":" + IntegerToString(activeVoters) + ",";
+        json += "\"voted_strategies\":" + IntegerToString(context.confluence) + ",";
+        json += "\"dominant_cluster\":\"" + StrategyClusterToString(context.dominantCluster) + "\"";
+        json += "}";
+        added++;
+    }
+    return json + "}}";
+}
+
+string BuildDashboardScalpJson()
+{
+    bool available = m_scalpEngine.IsInitialized();
+    if(!available)
+        return "\"scalp\":{\"available\":false}";
+    SScalpConfig config = m_scalpEngine.GetConfig();
+    string json = "\"scalp\":{\"available\":true,";
+    json += "\"active\":true,";
+    json += "\"open_positions\":" + IntegerToString(m_scalpEngine.CountScalpPositions()) + ",";
+    json += "\"max_positions\":" + IntegerToString(config.maxScalpPositions) + ",";
+    json += "\"pending_async\":" + IntegerToString(m_scalpEngine.GetPendingAsyncCount());
+    return json + "}";
+}
+
+void PublishDashboardSnapshot()
+{
+    if(m_dashboardBridge == NULL)
+        return;
+
+    m_dashboardBridge.SetHeartbeatCounters(
+        m_heartbeat.GetScansAttempted(), m_heartbeat.GetSignalsGenerated(),
+        m_heartbeat.GetSignalsValidated(), (ulong)m_tradeManager.GetFilledOrders(),
+        m_heartbeat.GetSyntheticSpikeEvents());
+
+    SUnifiedRiskSnapshot riskSnapshot = m_unifiedRiskManager.GetSnapshot();
+    m_dashboardBridge.SetRiskData(
+        riskSnapshot.activeRiskPerTradePercent, riskSnapshot.dailyRiskUsedPercent,
+        riskSnapshot.dailyEntryRiskUsedPercent, riskSnapshot.dailyMarkToMarketLossPercent,
+        riskSnapshot.openExposureRiskPercent, riskSnapshot.maxDailyRiskPercent,
+        riskSnapshot.portfolioRiskPercent, riskSnapshot.currentDrawdownPercent,
+        riskSnapshot.conservativeMode, riskSnapshot.emergencyMode,
+        riskSnapshot.gateApprovedCount, riskSnapshot.gateRejectedCount);
+
+    SPerformanceMetrics metrics = m_performanceAnalytics.GetPerformanceMetrics();
+    m_dashboardBridge.SetPerformanceData(
+        metrics.totalTrades, metrics.winRate / 100.0, metrics.profitFactor,
+        metrics.sharpeRatio, metrics.maxDrawdown, metrics.recoveryFactor,
+        metrics.totalProfit, metrics.averageWin, metrics.averageLoss);
+
+    if(m_pythonBridge != NULL)
+    {
+        SPythonBridgeHealthStatus bridgeStatus = m_pythonBridge.GetHealthStatus();
+        m_dashboardBridge.SetPythonBridgeData(
+            bridgeStatus.connected, bridgeStatus.version.version,
+            bridgeStatus.request_count, bridgeStatus.success_count, bridgeStatus.error_count);
+    }
+
+    if(ArraySize(m_neuralNetStrategies) > 0 && m_neuralNetStrategies[0] != NULL &&
+       m_neuralNetStrategies[0].IsInferenceInitialized())
+    {
+        CNeuralNetworkStrategy* neural = m_neuralNetStrategies[0];
+        ENUM_TRADE_SIGNAL neuralSignal = TRADE_SIGNAL_NONE;
+        double neuralConfidence = 0.0;
+        neural.GetCachedNeuralSignal(neuralSignal, neuralConfidence);
+        double regimeProbs[];
+        neural.GetRegimeProbs(regimeProbs);
+        double trendProb = (ArraySize(regimeProbs) > 0 && MathIsValidNumber(regimeProbs[0])) ? regimeProbs[0] : -1.0;
+        double rangeProb = (ArraySize(regimeProbs) > 1 && MathIsValidNumber(regimeProbs[1])) ? regimeProbs[1] : -1.0;
+        double volatileProb = (ArraySize(regimeProbs) > 2 && MathIsValidNumber(regimeProbs[2])) ? regimeProbs[2] : -1.0;
+        double spikeProb = (ArraySize(regimeProbs) > 3 && MathIsValidNumber(regimeProbs[3])) ? regimeProbs[3] : -1.0;
+        int metaFeatures = 0, metaCooldown = 0, metaEarlyStop = 0, metaSamples = 0, metaOutcomes = 0;
+        double metaWinRate = -1.0, metaAvgConfidence = -1.0;
+        neural.GetMetaLabelerTelemetry(metaFeatures, metaCooldown, metaEarlyStop,
+                                       metaWinRate, metaAvgConfidence, metaSamples, metaOutcomes);
+        if(metaOutcomes == 0)
+        {
+            metaWinRate = -1.0;
+            metaAvgConfidence = -1.0;
+        }
+        string regimeName = "UNKNOWN";
+        int regimeIndex = neural.GetCurrentRegime();
+        if(regimeIndex == 0) regimeName = "TREND";
+        else if(regimeIndex == 1) regimeName = "RANGE";
+        else if(regimeIndex == 2) regimeName = "VOLAT";
+        else if(regimeIndex == 3) regimeName = "SPIKE";
+        string neuralSignalText = TradeSignalToString(neuralSignal);
+        m_dashboardBridge.SetAIData(
+            true, neuralSignalText, neuralConfidence,
+            neural.GetCompletedTradesCount(), neural.GetTrainingSteps(),
+            neural.GetLastUncertainty(), neural.GetConformalAlpha(),
+            neural.GetAssetClass(), neural.GetBarrierK(), neural.GetBarrierVertBars(),
+            neural.GetTradeLinkedLabels(), neural.GetNormalizationReady(),
+            regimeName, trendProb, rangeProb, volatileProb, spikeProb,
+            metaFeatures, metaCooldown, metaEarlyStop, metaWinRate, metaAvgConfidence, metaSamples);
+    }
+    else
+        m_dashboardBridge.ClearAIData();
+
+    string executionMode = EAModeToString(ResolveEffectiveEAMode());
+    string strategiesJson = BuildDashboardStrategiesJson();
+    string consensusJson = BuildDashboardConsensusJson();
+    string scalpJson = BuildDashboardScalpJson();
+    m_dashboardBridge.SetRuntimeData(executionMode, strategiesJson, consensusJson, scalpJson);
+}
+
 void OnTimer()
 {
     // Early exit during shutdown: released resources must not be touched.
     if(m_shuttingDown)
     return;
+
+    m_mathEngineHub.FeedMicrostructure(m_mathEngineHub.GetSymbolCount());
 
     // Timer-dependent strategies opt in explicitly; ordinary strategies remain tick/bar driven.
     for(int managerIndex = 0; managerIndex < m_managerCount; managerIndex++)
@@ -2860,7 +3150,7 @@ lastAIHealthCheck = now;
 }
 
 // Periodic Python Bridge Check (every heartbeat timeout seconds)
-if(m_config.pythonBridgeMode != PYTHON_BRIDGE_OFF && m_pythonBridge != NULL && m_bridgesReady
+if(m_config.pythonBridgeMode != PYTHON_BRIDGE_OFF && m_pythonBridge != NULL
 && (lastPythonBridgeCheck == 0 || (now - lastPythonBridgeCheck) >= m_config.pythonBridgeHeartbeatTimeoutSec))
 {
     if(!CheckPointer(m_pythonBridge))
@@ -2878,43 +3168,14 @@ lastPythonBridgeCheck = now;
 if(m_dashboardBridge != NULL && m_dashboardBridge.IsEnabled() && m_bridgesReady
 && (m_lastPush == 0 || (now - m_lastPush) >= m_config.dashboardPushIntervalSec))
 {
-    // Inject AI data before push
-    if(ArraySize(m_neuralNetStrategies) > 0 && m_neuralNetStrategies[0] != NULL)
-    {
-        double nnConf = 0.0;
-        ENUM_TRADE_SIGNAL nnSig = m_neuralNetStrategies[0].GetNeuralSignal(nnConf);
-        string nnSigText = "NONE";
-        if(nnSig == TRADE_SIGNAL_BUY) nnSigText = "BUY";
-        else if(nnSig == TRADE_SIGNAL_SELL) nnSigText = "SELL";
-
-        double regimeProbs[];
-        m_neuralNetStrategies[0].GetRegimeProbs(regimeProbs);
-        double rTrend = (ArraySize(regimeProbs) > 0) ? regimeProbs[0] : 0.25;
-        double rRange = (ArraySize(regimeProbs) > 1) ? regimeProbs[1] : 0.25;
-        double rVolatile = (ArraySize(regimeProbs) > 2) ? regimeProbs[2] : 0.25;
-        double rSpike = (ArraySize(regimeProbs) > 3) ? regimeProbs[3] : 0.25;
-        string regimeName = "RANGE";
-        int regimeIdx = m_neuralNetStrategies[0].GetCurrentRegime();
-        if(regimeIdx == 0) regimeName = "TREND";
-        else if(regimeIdx == 1) regimeName = "RANGE";
-        else if(regimeIdx == 2) regimeName = "VOLAT";
-        else if(regimeIdx == 3) regimeName = "SPIKE";
-
-        m_dashboardBridge.SetAIData(
-        true, nnSigText, nnConf,
-        m_neuralNetStrategies[0].GetCompletedTradesCount(), m_neuralNetStrategies[0].GetTrainingSteps(),
-        m_neuralNetStrategies[0].GetLastUncertainty(), 0.05,
-        m_neuralNetStrategies[0].GetAssetClass(), m_neuralNetStrategies[0].GetBarrierK(), m_neuralNetStrategies[0].GetBarrierVertBars(),
-        0, true,
-        regimeName, rTrend, rRange, rVolatile, rSpike,
-        65, 50, 20, 0.5, 0.5, 0
-        );
-    }
-
     // A push is a blocking WebRequest. Never start one on the way out: a call still in flight when the
     // EA is removed from the chart is the shape behind "Abnormal termination" 2 s into a teardown.
     if(!m_shuttingDown)
+    {
+        PublishDashboardSnapshot();
         m_dashboardBridge.PushState();
+        m_lastPush = now;
+    }
 }
 
 // OnTick delivers no tick when the chart symbol is quiet, and the spike windows cover the whole traded
@@ -3396,26 +3657,110 @@ void ReleaseNeuralNetPrediction(const string symbol, const string predictionId)
             m_attributionManager.RemoveIntentPositionMap(positionIds[i]);
 
             string predId = predictionIds[i];
-            if(predId == "")
+            if(predId != "")
+            {
+                // Tagged whether or not the net is training yet - the trade-linked count is what the
+                // bootstrap guard reads before the first training run.
+                for(int nnIdx = 0; nnIdx < ArraySize(m_neuralNetStrategies); nnIdx++)
+                {
+                    CNeuralNetworkStrategy* nn = m_neuralNetStrategies[nnIdx];
+                    if(nn == NULL)
+                        continue;
+
+                    if(nn.UpdateTradeResultByPredictionId(predId, profits[i]))
+                    {
+                        PrintFormat("[NN-TRAINING] Updated trade result for prediction %s: profit=%.2f",
+                                    predId, profits[i]);
+                        break;
+                    }
+                }
+            }
+
+            m_attributionManager.RemovePositionState(positionIds[i]);
+        }
+    }
+
+void ProcessSpikeHunterTickFeed()
+{
+    if(!m_config.spikeHunterEnabled || !m_spikeFeedReady || m_shuttingDown ||
+       ArraySize(m_spikeTickCursors) != m_managerCount ||
+       ArraySize(m_spikeTickCursorCounts) != m_managerCount)
+        return;
+
+    uint pollNowMs = EAClockMs();
+    if(pollNowMs - m_spikeFeedLastPollMs < 50)
+        return;
+    m_spikeFeedLastPollMs = pollNowMs;
+
+    datetime now = TimeGMT() + m_spikeBrokerUtcOffsetSec;
+    const int maxStaleTickAgeSec = 1;
+    int secondsSinceLastTrade = (int)(now - m_lastTradeTime);
+    bool cooldownBlocked = (secondsSinceLastTrade < m_config.minSecondsBetweenTrades && m_lastTradeTime > 0);
+    bool entriesAllowed = m_tradingEnabled && m_dependenciesValid &&
+                          TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) &&
+                          MQLInfoInteger(MQL_TRADE_ALLOWED) &&
+                          !m_unifiedRiskManager.IsEmergencyCloseRequested() &&
+                          !m_unifiedRiskManager.HasUnprotectedPositions() &&
+                          !m_spikeMonitor.IsPaused() &&
+                          !m_profitGuard.IsTradingHalted() &&
+                          !m_basketEquityStop.IsHaltActive() &&
+                          !cooldownBlocked &&
+                          GetEAPositionCount() < m_config.maxPositionsTotal;
+
+    for(int si = 0; si < m_managerCount; si++)
+    {
+        string symbol = m_enterpriseManagerSymbols[si];
+        if(symbol == "")
+        {
+            continue;
+        }
+
+        MqlTick ticks[];
+        int copied = CopyTicks(symbol, ticks, COPY_TICKS_ALL, 0, 256);
+        if(copied > 0 && (ulong)ticks[copied - 1].time_msc == m_spikeTickCursors[si])
+            m_spikeTickCursorCounts[si] = MathMin(m_spikeTickCursorCounts[si], copied);
+        for(int i = 0; i < copied; i++)
+        {
+            MqlTick tick = ticks[i];
+            if(tick.time_msc <= 0)
+                continue;
+            ulong tickTimeMs = (ulong)tick.time_msc;
+
+            if(m_spikeTickCursors[si] == 0)
+            {
+                if(i != copied - 1)
+                    continue;
+                m_spikeTickCursors[si] = tickTimeMs;
+                m_spikeTickCursorCounts[si] = copied;
+            }
+            else
+            {
+                if(tickTimeMs < m_spikeTickCursors[si] ||
+                   (tickTimeMs == m_spikeTickCursors[si] && i < m_spikeTickCursorCounts[si]))
+                    continue;
+                if(tickTimeMs > m_spikeTickCursors[si])
+                    m_spikeTickCursorCounts[si] = 0;
+                m_spikeTickCursors[si] = tickTimeMs;
+                m_spikeTickCursorCounts[si] = i + 1;
+            }
+
+            if(tick.bid <= 0.0 || tick.ask <= 0.0)
+                continue;
+            if(tick.time < now - maxStaleTickAgeSec)
+                continue;
+            if(!entriesAllowed)
                 continue;
 
-            // Tagged whether or not the net is training yet - the trade-linked count is what the
-            // bootstrap guard reads before the first training run.
-            for(int nnIdx = 0; nnIdx < ArraySize(m_neuralNetStrategies); nnIdx++)
+            bool result = m_spikeHunter.ProcessTick(symbol, tick.bid, tick.ask, tick.time);
+            if(result || m_spikeHunter.WasLastSubmissionUncertain() ||
+               m_spikeHunter.WasLastSubmissionAttempted())
             {
-                CNeuralNetworkStrategy* nn = m_neuralNetStrategies[nnIdx];
-                if(nn == NULL)
-                    continue;
-
-                if(nn.UpdateTradeResultByPredictionId(predId, profits[i]))
-                {
-                    PrintFormat("[NN-TRAINING] Updated trade result for prediction %s: profit=%.2f",
-                                predId, profits[i]);
-                    break;
-                }
+                m_lastTradeTime = now;
+                entriesAllowed = false;
             }
         }
     }
+}
 
 void ProcessTickSafetyLoop()
 {
@@ -3428,6 +3773,8 @@ void ProcessTickSafetyLoop()
                                                m_config.syntheticSpikePauseSeconds);
     if(alarms > 0)
         m_heartbeat.IncSyntheticSpikeEvents((ulong)alarms);
+
+    ProcessSpikeHunterTickFeed();
 }
 
 // OnTradeTransaction forwarder: confirms filled async scalp orders into the position tracker (no-op when none pending).
@@ -3617,7 +3964,7 @@ void ProcessScalpFastPath()
 
         // Drive the scalp lifecycle BEFORE scanning for new entries: open scalps need their 1R partial /
         // breakeven / trailing management and async orders need confirmation or timeout reconciliation.
-        m_scalpEngine.SyncScalpPositionTracking();
+        // ManageScalpPositions owns the single tracking synchronization for this pass.
         m_scalpEngine.ManageScalpPositions();
         m_scalpEngine.CheckPendingAsyncOrders();
 
@@ -3673,18 +4020,22 @@ void ProcessNewBars()
     CScanSchedulerRegistry* scanReg = m_registryAggregator.GetScanRegistry();
     if(scanReg == NULL) return;
 
-    ENUM_TIMEFRAMES tf = (ENUM_TIMEFRAMES)Period();
     for(int i = 0; i < m_managerCount; i++)
     {
         string symbol = m_enterpriseManagerSymbols[i];
         if(symbol == "" || m_enterpriseManagers[i] == NULL) continue;
 
+        // Each strategy owns its bar schedule, independently of the evaluation bar used below.
+        m_enterpriseManagers[i].ProcessDueNewBars(symbol);
+
+        ENUM_TIMEFRAMES tf = m_enterpriseManagers[i].GetEvaluationTimeframe();
+        if(tf == PERIOD_CURRENT)
+            tf = m_enterpriseManagers[i].GetBaseTimeframe();
+
         datetime currentBar = iTime(symbol, tf, 0);
-        if(currentBar <= 0) continue;
-        if(!scanReg.CheckNewBar(symbol, currentBar)) continue;
+        if(currentBar <= 0 || !scanReg.CheckNewBar(symbol, currentBar)) continue;
 
         m_consensusCache.Invalidate(symbol);
-        m_enterpriseManagers[i].OnNewBar(symbol, tf);
 
         if(m_config.enableAIMode && m_aiEngine != NULL)
             m_aiEngine.ProcessAdaptation();
@@ -3756,8 +4107,9 @@ void GenerateAndProcessSignals(const string cycleCorrId)
     int candidatesBuilt = 0;
     for(int i = 0; i < ArraySize(newBarSignals); i++)
     {
-        // Count every symbol slot as one attempted scan: the [HEARTBEAT] funnel counters
-        // (scans / no_signal / validator_reject) have no other writers.
+        if(!newBarSignals[i].evaluated)
+            continue;
+
         m_heartbeat.IncScansAttempted();
 
         if(!newBarSignals[i].valid)
@@ -3766,17 +4118,14 @@ void GenerateAndProcessSignals(const string cycleCorrId)
             continue;
         }
 
+        m_heartbeat.IncSignalsGenerated();
+
         if(!canOpenNewTrades)
         {
             CIntentTrace::LogStage(newBarSignals[i].intentId, m_enterpriseManagerSymbols[i],
                                    "ENTRY_GATE", "REJECT", "entry_disabled_or_risk_halt");
             continue;
         }
-
-        // Top of the funnel. Until this had no writer, so signals_generated printed 0 in
-        // every journal while a later stage counted 1, and every [CONVERSION-RATES] percentage that
-        // divides by a stage was pinned at 0.0%.
-        m_heartbeat.IncSignalsGenerated();
 
         // Both bounds are consumed by the sends below: `eaPositions` was read before the first order went
         // out, so one cycle could otherwise order every slot against a book measured at 14/15. Tested here
@@ -3814,7 +4163,6 @@ void GenerateAndProcessSignals(const string cycleCorrId)
         {
             CIntentTrace::LogStage(newBarSignals[i].intentId, symbol, "ENTRY_GATE", "REJECT", "symbol_feed_unhealthy");
             static datetime s_lastFeedHoldLog = 0;
-            m_heartbeat.IncNoSignalCount();
             if(TimeCurrent() - s_lastFeedHoldLog >= 60)
             {
                 s_lastFeedHoldLog = TimeCurrent();
@@ -3840,7 +4188,6 @@ void GenerateAndProcessSignals(const string cycleCorrId)
         {
             CIntentTrace::LogStage(newBarSignals[i].intentId, symbol, "ENTRY_GATE", "REJECT", "quote_unavailable");
             static datetime s_lastNoQuoteLog = 0;
-            m_heartbeat.IncNoSignalCount();
             if(TimeCurrent() - s_lastNoQuoteLog >= 300)
             {
                 s_lastNoQuoteLog = TimeCurrent();
@@ -3858,7 +4205,6 @@ void GenerateAndProcessSignals(const string cycleCorrId)
         {
             CIntentTrace::LogStage(newBarSignals[i].intentId, symbol, "ENTRY_GATE", "REJECT", "symbol_loss_streak_hold");
             static datetime s_lastStreakHoldLog = 0;
-            m_heartbeat.IncNoSignalCount();
             if(TimeCurrent() - s_lastStreakHoldLog >= 60)
             {
                 s_lastStreakHoldLog = TimeCurrent();
@@ -3881,7 +4227,6 @@ void GenerateAndProcessSignals(const string cycleCorrId)
         {
             CIntentTrace::LogStage(newBarSignals[i].intentId, symbol, "ENTRY_GATE", "REJECT", "extreme_volatility_compression");
             static datetime s_lastVolHoldLog = 0;
-            m_heartbeat.IncNoSignalCount();
             if(TimeCurrent() - s_lastVolHoldLog >= 60)
             {
                 s_lastVolHoldLog = TimeCurrent();
@@ -4122,7 +4467,8 @@ else
 }
 
 // AI strategy adapters: created via factory, registered with EnterpriseStrategyManager (which owns them).
-if(m_config.enableAIMode && (m_config.enableNeuralNetwork || m_config.enableTransformer || m_config.enableEnsemble || m_config.enableOnnxAI))
+if(m_config.enableAIMode && (m_config.enableNeuralNetwork || m_config.enableTransformer ||
+   m_config.enableEnsemble || m_config.enableOnnxAI || m_config.enablePythonBridgeAI))
 {
     ReleaseNeuralNetStrategies();
     // One catalog pass per symbol; the per-row m_config.enableX gates live in IsCatalogAIRowEnabled().
@@ -4187,6 +4533,88 @@ bool GetSystemInitialized() const { return m_systemInitialized; }
 bool GetTradingEnabled() const { return m_tradingEnabled; }
 
 CTradeManager* GetTradeManager() { return GetPointer(m_tradeManager); }
+
+bool RestoreAsyncRiskReservations()
+{
+    if(!m_systemInitialized || !m_unifiedRiskManager.IsInitialized())
+        return false;
+
+    SAsyncTradeRequest requests[];
+    bool replayComplete = false;
+    int requestCount = m_tradeManager.GetAsyncRecoverySnapshot(requests, replayComplete);
+    if(requestCount < 0 || !replayComplete)
+    {
+        Print("[ASYNC-RECOVERY] Snapshot or replay incomplete; new entries remain blocked");
+        return false;
+    }
+    int asyncScalpCount = 0;
+    for(int i = 0; i < requestCount; i++)
+    {
+        if(requests[i].executionSource == ASYNC_EXEC_ASYNC)
+            asyncScalpCount++;
+        else if(requests[i].executionSource != ASYNC_EXEC_SYNC ||
+                requests[i].reservationOwnerTag == "" || !requests[i].durableOwnership)
+        {
+            PrintFormat("[ASYNC-RECOVERY] Refusing invalid synchronous ownership | request=%s",
+                        requests[i].requestId);
+            return false;
+        }
+    }
+    if(asyncScalpCount > 0 && !m_scalpEngine.IsInitialized())
+    {
+        Print("[ASYNC-RECOVERY] Unresolved fast-scalp intents require an initialized scalp engine");
+        return false;
+    }
+
+    const long expectedMagic = (long)m_config.magicNumber + MAGIC_ENGINE_FAST_SCALP;
+    for(int i = 0; i < requestCount; i++)
+    {
+        bool fastScalpRequest = requests[i].executionSource == ASYNC_EXEC_ASYNC;
+        string reservationOwner = fastScalpRequest ? requests[i].idempotencyKey
+                                                   : requests[i].reservationOwnerTag;
+        if(requests[i].idempotencyKey == "" || reservationOwner == "" || requests[i].symbol == "" ||
+           (requests[i].orderType != ORDER_TYPE_BUY && requests[i].orderType != ORDER_TYPE_SELL) ||
+           (fastScalpRequest && (long)requests[i].magic != expectedMagic) ||
+           !(requests[i].lot > 0.0) || !MathIsValidNumber(requests[i].lot) ||
+           !(requests[i].price > 0.0) || !MathIsValidNumber(requests[i].price) ||
+           !(requests[i].sl > 0.0) || !MathIsValidNumber(requests[i].sl) ||
+           (fastScalpRequest && !(requests[i].tp > 0.0)) ||
+           !(requests[i].tp >= 0.0) || !MathIsValidNumber(requests[i].tp) ||
+           !(requests[i].riskReservedPct > 0.0) || !MathIsValidNumber(requests[i].riskReservedPct))
+        {
+            PrintFormat("[ASYNC-RECOVERY] Refusing incomplete or unsupported request | request=%s | magic=%I64u",
+                        requests[i].requestId, requests[i].magic);
+            return false;
+        }
+
+        STradeValidationRequest request;
+        request.symbol          = requests[i].symbol;
+        request.orderType       = requests[i].orderType;
+        request.lotSize         = requests[i].lot;
+        request.stopLossPips    = 0.0;
+        request.takeProfitPips  = 0.0;
+        request.strategy        = fastScalpRequest ? "FastScalp" : "Synchronous";
+        request.strategyRole    = fastScalpRequest ? "PRIMARY_ALPHA" : "UNKNOWN";
+        request.strategyCluster = fastScalpRequest ? "TREND_CLUSTER" : "UNKNOWN";
+        request.clusterCode     = fastScalpRequest ? "T" : "UNKNOWN";
+        request.requestTime     = requests[i].submitTime;
+
+        if(!m_unifiedRiskManager.RestoreVirtualPosition(reservationOwner,
+                                                         request,
+                                                         requests[i].riskReservedPct))
+        {
+            PrintFormat("[ASYNC-RECOVERY] Failed to restore shared reservation | request=%s",
+                        requests[i].requestId);
+            return false;
+        }
+    }
+
+    if(asyncScalpCount > 0)
+        m_scalpEngine.RestoreAsyncRiskReservationsNow();
+
+    PrintFormat("[ASYNC-RECOVERY] Restored %d shared risk reservation(s)", requestCount);
+    return true;
+}
 
 // Call after signal generation so per-symbol [AI-VOTE] heartbeat activity is tracked.
 void UpdateAIVoteActivity()

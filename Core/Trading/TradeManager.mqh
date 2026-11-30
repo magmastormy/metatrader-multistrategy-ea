@@ -17,6 +17,7 @@
 #include "../Utils/SessionManager.mqh"
 #include "../Risk/PositionSizer.mqh"
 #include "../Risk/PortfolioRiskManager.mqh"
+#include "../Utils/RiskMath.mqh"
 #include "../Monitoring/PerformanceAnalytics.mqh"
 #include "../Engines/MarketAnalysis.mqh"
 #include "../../IndicatorManager.mqh"
@@ -121,6 +122,7 @@ private:
     double m_lastRequestedStopLoss;          // Last SL sent to broker
     double m_lastRequestedTakeProfit;        // Last TP sent to broker
     STradeExecutionReceipt m_lastExecutionReceipt;
+    bool m_lastSubmissionAttempted;
 
 
     struct PendingOrder {
@@ -237,6 +239,11 @@ private:
     bool IsLimitedRetryRetcode(const uint retcode) const { return CTradeRetcodeClassifier::IsLimitedRetryRetcode(retcode); }
 
     bool IsSuccessfulFillRetcode(const uint retcode) const { return CTradeRetcodeClassifier::IsSuccessfulFillRetcode(retcode); }
+    bool IsUncertainSubmission(const uint retcode, const ulong orderTicket) const
+    {
+        return orderTicket > 0 || retcode == 0 || retcode == TRADE_RETCODE_PLACED ||
+               retcode == TRADE_RETCODE_TIMEOUT || retcode == TRADE_RETCODE_CONNECTION;
+    }
 
     // Takes the CTrade that will actually send; configuring only m_trade never reached the pooled instance.
     void ApplyFillingModeForSymbol(const string symbolParam, CTrade* targetTrade = NULL)
@@ -266,6 +273,15 @@ private:
                                                               EffectiveEntrySpreadLimit(symbolName), m_maxEntryDriftPoints,
                                                               m_dynamicSlippageAtrPeriod, reason);
     }
+
+    bool ValidateFinalExecution(const string symbolName,
+                                const ENUM_ORDER_TYPE orderType,
+                                const double volume,
+                                const double executionPrice,
+                                const double stopLoss,
+                                const double takeProfit,
+                                const double approvedRiskPercent,
+                                string &reason);
 
     bool ConfirmExecutionReceipt(const string symbolName,
                                  const ENUM_ORDER_TYPE orderType,
@@ -311,7 +327,8 @@ public:
         m_lastTradeTime(0),
         m_lastRequestedPrice(0.0),
         m_lastRequestedStopLoss(0.0),
-        m_lastRequestedTakeProfit(0.0)
+        m_lastRequestedTakeProfit(0.0),
+        m_lastSubmissionAttempted(false)
     {
         m_trade.SetExpertMagicNumber(m_magicNumber);
         m_trade.SetDeviationInPoints(m_slippage);
@@ -411,9 +428,20 @@ public:
 
     void SetAsyncMode(bool enabled) { m_asyncExecutor.SetAsyncModeEnabled(enabled); m_trade.SetAsyncMode(m_asyncExecutor.IsAsyncModeEnabled()); UpdatePerSymbolAsyncMode(m_asyncExecutor.IsAsyncModeEnabled()); }
 
+    void SetExecutionRiskManager(CUnifiedRiskManager* riskManager)
+    {
+        m_asyncExecutor.SetExecutionRiskManager(riskManager);
+    }
+
+    int ConsumeResolvedSynchronous(SAsyncTradeRequest &requests[])
+    {
+        return m_asyncExecutor.ConsumeResolvedSynchronous(requests);
+    }
+
     bool SendTradeAsync(ENUM_ORDER_TYPE orderType, const string symbol,
                         double lot, double price, double sl, double tp,
-                        ulong magic, int timeoutMs = 5000, double riskReservedPct = 0.0);
+                        ulong magic, int timeoutMs = 5000, double riskReservedPct = 0.0,
+                        const string idempotencyKey = "");
 
     // Process trade transaction event (call from OnTradeTransaction)
     void ProcessTradeTransaction(const MqlTradeTransaction &trans,
@@ -508,7 +536,9 @@ public:
                      const double takeProfitPips,
                      const string comment = "",
                      const uint magicNumber = 0,
-                     const string intentId = "");
+                     const string intentId = "",
+                     const double approvedRiskPercent = 0.0,
+                     const string reservationOwnerTag = "");
 
     bool ClosePosition(const ulong ticket, const string reason = "Manual close");
     bool ClosePositionPartial(const ulong ticket, double volume, const string reason = "Partial close");
@@ -541,6 +571,9 @@ public:
     double GetLastRequestedPrice() const { return m_lastRequestedPrice; }
     uint GetLastRetcode() const { return m_lastTradeResult.retcode; }
     void GetLastExecutionReceipt(STradeExecutionReceipt &receipt) const { receipt = m_lastExecutionReceipt; }
+    bool WasLastSubmissionAttempted() const { return m_lastSubmissionAttempted; }
+    bool WasLastSubmissionUncertain() const { return m_lastExecutionReceipt.submissionUncertain; }
+    bool HasAsyncReservationOwner(const string ownerTag) const { return m_asyncExecutor.HasAsyncReservationOwner(ownerTag); }
 
     // Check and resolve pending execution confirmations (call from main tick loop)
     void CheckPendingConfirmations() { m_confirmationQueue.CheckPendingConfirmations(); }
@@ -570,6 +603,8 @@ public:
     {
         m_execQuality.GetExecutionQualitySummary(summary, m_logLevel);
     }
+
+    int GetFilledOrders() const { return m_execQuality.FilledOrders(); }
 
     void ResetExecutionMetrics()
     {
@@ -675,7 +710,9 @@ public:
                            const double volume, const double requestedPrice,
                            const double stopLossPips,
                            const double takeProfitPips,
-                           const string comment, const string intentId = "");
+                           const string comment, const string intentId = "",
+                           const double approvedRiskPercent = 0.0,
+                           const string reservationOwnerTag = "");
 
     void UpdatePerformanceMetrics(const ulong ticket, const double profit, const bool isWin);
 
@@ -778,6 +815,9 @@ bool CTradeManager::MoveToBreakeven(const ulong ticket, const double buffer)
 
     if(!IsModificationNeeded(ticket, newSL, currentTP)) return false;
 
+    bool modified = ModifyPosition(ticket, newSL, currentTP);
+    if(!modified) return false;
+
     PrintFormat("[BE-APPLIED] %s | ticket=%d | SL %.5f -> %.5f | buffer=%.0f pts",
                 positionSymbol, ticket, currentSL, newSL, buffer);
 
@@ -789,7 +829,7 @@ bool CTradeManager::MoveToBreakeven(const ulong ticket, const double buffer)
     PrintFormat("[BE-DIAG] %s | ticket=%d | open=%.5f | price=%.5f | newSL=%.5f",
                 positionSymbol, ticket, openPrice, diagPrice, newSL);
 
-    return ModifyPosition(ticket, newSL, currentTP);
+    return true;
 }
 
 bool CTradeManager::ClosePosition(const ulong ticket, const string reason)
@@ -1003,6 +1043,7 @@ bool CTradeManager::ModifyPosition(const ulong ticket, const double stopLoss, co
         return false;
     }
     double positionPrice = PositionGetDouble(POSITION_PRICE_CURRENT);
+    double openPrice = PositionGetDouble(POSITION_PRICE_OPEN);
     double currentSL = PositionGetDouble(POSITION_SL);
     double currentTP = PositionGetDouble(POSITION_TP);
     ENUM_POSITION_TYPE posType = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
@@ -1024,10 +1065,23 @@ bool CTradeManager::ModifyPosition(const ulong ticket, const double stopLoss, co
     if(requiredDistance < point * 12.0)
         requiredDistance = point * 12.0;
 
-    double adjustedSL = stopLoss;
+    double adjustedSL = (stopLoss > 0.0) ? NormalizeDouble(stopLoss, digits) : 0.0;
     double adjustedTP = takeProfit;
     bool slAdjusted = false;
     bool tpAdjusted = false;
+
+    if(currentSL > 0.0)
+    {
+        bool loosens = (adjustedSL <= 0.0) ||
+                       (posType == POSITION_TYPE_BUY && adjustedSL < currentSL) ||
+                       (posType == POSITION_TYPE_SELL && adjustedSL > currentSL);
+        if(loosens)
+        {
+            PrintFormat("[TRADE-GUARD] ModifyPosition refused to loosen SL | Symbol: %s | current=%.5f requested=%.5f",
+                        symbol, currentSL, adjustedSL);
+            return false;
+        }
+    }
 
     // Auto-normalize SL distance to broker constraints instead of repeatedly skipping.
     if(adjustedSL > 0)
@@ -1066,22 +1120,29 @@ bool CTradeManager::ModifyPosition(const ulong ticket, const double stopLoss, co
     if(adjustedTP > 0)
         adjustedTP = NormalizeDouble(adjustedTP, digits);
 
-    if(currentSL > 0.0)
+    if(currentSL > 0.0 && adjustedSL > 0.0)
     {
-        bool loosens = (adjustedSL <= 0.0) ||
-                       (posType == POSITION_TYPE_BUY && adjustedSL < currentSL) ||
-                       (posType == POSITION_TYPE_SELL && adjustedSL > currentSL);
-        if(loosens)
+        bool normalizedLoosens = (posType == POSITION_TYPE_BUY && adjustedSL < currentSL) ||
+                                 (posType == POSITION_TYPE_SELL && adjustedSL > currentSL);
+        if(normalizedLoosens)
         {
-            PrintFormat("[TRADE-GUARD] ModifyPosition refused to loosen SL | Symbol: %s | current=%.5f requested=%.5f",
+            PrintFormat("[TRADE-GUARD] ModifyPosition refused normalized SL that would loosen protection | Symbol: %s | current=%.5f normalized=%.5f",
                         symbol, currentSL, adjustedSL);
-            adjustedSL = currentSL;
-            slAdjusted = false;
+            return false;
         }
     }
 
-    if(adjustedSL > 0)
+    if(adjustedSL > 0.0)
     {
+        bool crossesEntry = (posType == POSITION_TYPE_BUY && stopLoss >= openPrice && adjustedSL < openPrice) ||
+                            (posType == POSITION_TYPE_SELL && stopLoss <= openPrice && adjustedSL > openPrice);
+        if(crossesEntry)
+        {
+            PrintFormat("[TRADE-REJECT] ModifyPosition refused stop normalization that would cross entry | Symbol: %s | open=%.5f requested=%.5f adjusted=%.5f",
+                        symbol, openPrice, stopLoss, adjustedSL);
+            return false;
+        }
+
         if(posType == POSITION_TYPE_BUY && adjustedSL >= referencePrice)
         {
             PrintFormat("[TRADE-REJECT] ModifyPosition skipped - BUY SL above executable price: SL=%.5f, Price=%.5f", adjustedSL, referencePrice);
@@ -1178,6 +1239,18 @@ bool CTradeManager::ModifyPosition(const ulong ticket, const double stopLoss, co
                 retryTP = NormalizeDouble(MathMin(retryTP, retryReferencePrice - retryDistance), digits);
         }
 
+        bool retryLoosens = currentSL > 0.0 &&
+                            ((posType == POSITION_TYPE_BUY && retrySL > 0.0 && retrySL < currentSL) ||
+                             (posType == POSITION_TYPE_SELL && retrySL > 0.0 && retrySL > currentSL));
+        bool retryCrossesEntry = (posType == POSITION_TYPE_BUY && adjustedSL >= openPrice && retrySL < openPrice) ||
+                                 (posType == POSITION_TYPE_SELL && adjustedSL <= openPrice && retrySL > openPrice);
+        if(retryLoosens || retryCrossesEntry)
+        {
+            PrintFormat("[TRADE-REJECT] ModifyPosition refused unsafe broker-distance retry | Symbol: %s | currentSL=%.5f retrySL=%.5f open=%.5f",
+                        symbol, currentSL, retrySL, openPrice);
+            return false;
+        }
+
         bool retryChanged = (MathAbs(retrySL - adjustedSL) > comparisonTolerance ||
                              MathAbs(retryTP - adjustedTP) > comparisonTolerance);
         if(retryChanged)
@@ -1214,9 +1287,15 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
                                       const double stopLossPips,
                                       const double takeProfitPips,
                                       const string comment,
-                                      const string intentId)
+                                      const string intentId,
+                                      const double approvedRiskPercent,
+                                      const string reservationOwnerTag)
 {
-    if(symbolName == "" || volume <= 0)
+    m_lastSubmissionAttempted = false;
+    m_lastExecutionReceipt.submissionUncertain = false;
+    if(symbolName == "" || volume <= 0 || intentId == "" || reservationOwnerTag == "" ||
+       !(approvedRiskPercent > 0.0) || !MathIsValidNumber(approvedRiskPercent) ||
+       (orderType != ORDER_TYPE_BUY && orderType != ORDER_TYPE_SELL))
     {
         ResetExecutionReceipt(symbolName, volume);
         m_lastExecutionReceipt.note = "Invalid execution request";
@@ -1234,8 +1313,10 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
         return false;
     }
 
+    string brokerComment = NormalizeBrokerComment(comment);
     ResetExecutionReceipt(symbolName, volume);
     bool executionConfirmed = false;
+    bool finalDefiniteFailure = false;
     int retryCount = 0;
     uint lastRetcode = 0;
     datetime executionStartTime = TimeCurrent();
@@ -1297,13 +1378,22 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
             break;
         }
 
+        string finalExecutionReason = "";
+        if(!ValidateFinalExecution(symbolName, orderType, volume, executionPrice,
+                                   stopLoss, takeProfit, approvedRiskPercent, finalExecutionReason))
+        {
+            ResetExecutionReceipt(symbolName, volume);
+            m_lastExecutionReceipt.note = finalExecutionReason;
+            PrintFormat("[EXECUTION-BLOCKED] %s | reason=%s", symbolName, finalExecutionReason);
+            break;
+        }
+
         m_lastRequestedPrice = executionPrice;
         m_lastRequestedStopLoss = stopLoss;
         m_lastRequestedTakeProfit = takeProfit;
         m_lastExecutionReceipt.stopLoss = stopLoss;
         m_lastExecutionReceipt.takeProfit = takeProfit;
         m_lastExecutionReceipt.requestedPrice = executionPrice;
-        m_lastExecutionReceipt.submitTime = TimeCurrent();
 
         CTrade* symbolTrade = GetSymbolTrade(symbolName);
         if(symbolTrade == NULL)
@@ -1328,33 +1418,63 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
                           : (ulong)(m_magicNumber + (long)GetMagicOffsetForSymbol(symbolName));
         symbolTrade.SetExpertMagicNumber(shipMagic);
         m_pendingExplicitMagic = 0;
-        
+
+        string preparedKey = "";
+        if(!m_asyncExecutor.PrepareSynchronous(orderType, symbolName, volume, executionPrice,
+                                               stopLoss, takeProfit, shipMagic, brokerComment, intentId,
+                                               reservationOwnerTag, approvedRiskPercent, preparedKey))
+        {
+            m_lastExecutionReceipt.accepted = false;
+            m_lastExecutionReceipt.note = "Durable synchronous intent not prepared";
+            break;
+        }
+        m_lastExecutionReceipt.submitTime = TimeCurrent();
+        m_lastSubmissionAttempted = true;
+
         bool sendAccepted = false;
         ulong sendStartUs = GetMicrosecondCount();
         if(orderType == ORDER_TYPE_BUY)
         {
-            sendAccepted = symbolTrade.Buy(volume, symbolName, executionPrice, stopLoss, takeProfit, comment);
+            sendAccepted = symbolTrade.Buy(volume, symbolName, executionPrice, stopLoss, takeProfit, brokerComment);
         }
-        else if(orderType == ORDER_TYPE_SELL)
+        else
         {
-            sendAccepted = symbolTrade.Sell(volume, symbolName, executionPrice, stopLoss, takeProfit, comment);
+            sendAccepted = symbolTrade.Sell(volume, symbolName, executionPrice, stopLoss, takeProfit, brokerComment);
         }
 
         MqlTradeResult tradeResult;
         symbolTrade.Result(tradeResult);
         ulong sendEndUs = GetMicrosecondCount();
         m_lastTradeResult = tradeResult;
+        bool submissionUncertain = IsUncertainSubmission(tradeResult.retcode, tradeResult.order);
+        bool resultPersisted = m_asyncExecutor.MarkSubmissionResult(preparedKey, tradeResult, finalDefiniteFailure);
+        if(!resultPersisted)
+            m_asyncExecutor.MarkSubmissionUncertain(preparedKey);
         m_lastExecutionReceipt.retcode = tradeResult.retcode;
         m_lastExecutionReceipt.requestId = tradeResult.request_id;
         m_lastExecutionReceipt.orderTicket = tradeResult.order;
-        m_lastExecutionReceipt.dealTicket = tradeResult.deal;
         m_lastExecutionReceipt.retryCount = retryCount;
-        m_lastExecutionReceipt.averagePrice = (tradeResult.price > 0.0) ? tradeResult.price
-                                     : (executionPrice > 0.0) ? executionPrice
-                                     : m_lastExecutionReceipt.requestedPrice;
-        m_lastExecutionReceipt.filledVolume = (tradeResult.volume > 0.0) ? tradeResult.volume : 0.0;
-        m_lastExecutionReceipt.partialFill = false;
-        m_lastExecutionReceipt.note = tradeResult.comment;
+        STradeExecutionReceipt brokerReceipt;
+        bool brokerFillConfirmed = m_asyncExecutor.GetSynchronousBrokerReceipt(preparedKey, brokerReceipt);
+        executionConfirmed = brokerFillConfirmed;
+        if(brokerFillConfirmed)
+        {
+            m_lastExecutionReceipt.orderTicket = brokerReceipt.orderTicket;
+            m_lastExecutionReceipt.dealTicket = brokerReceipt.dealTicket;
+            m_lastExecutionReceipt.averagePrice = brokerReceipt.averagePrice;
+            m_lastExecutionReceipt.filledVolume = brokerReceipt.filledVolume;
+            m_lastExecutionReceipt.partialFill = brokerReceipt.partialFill;
+            m_lastExecutionReceipt.note = brokerReceipt.note;
+        }
+        else
+        {
+            m_lastExecutionReceipt.dealTicket = 0;
+            m_lastExecutionReceipt.averagePrice = (executionPrice > 0.0) ? executionPrice
+                                                 : m_lastExecutionReceipt.requestedPrice;
+            m_lastExecutionReceipt.filledVolume = 0.0;
+            m_lastExecutionReceipt.partialFill = false;
+            m_lastExecutionReceipt.note = "Broker fill not yet confirmable";
+        }
         if(sendEndUs >= sendStartUs)
             m_lastExecutionReceipt.roundTripMs = (sendEndUs - sendStartUs) / 1000;
         double pointSize = SymbolInfoDouble(symbolName, SYMBOL_POINT);
@@ -1371,7 +1491,7 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
                         m_lastExecutionReceipt.slippagePoints, (double)sendDeviation);
         }
 
-        if(!sendAccepted)
+        if(!sendAccepted && !executionConfirmed)
         {
             m_lastExecutionReceipt.accepted = false;
             m_lastExecutionReceipt.averagePrice = executionPrice;
@@ -1387,27 +1507,17 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
             uint retcode = tradeResult.retcode;
             lastRetcode = retcode;
 
-            if(IsTransientTradeRetcode(retcode))
+            if(submissionUncertain)
             {
-                // A transient retcode (REQUOTE / PRICE_CHANGED / CONNECTION_LOSS) can follow a fill the server already
-                // executed; resending opened a SECOND full-risk position. If this send's position exists, accept it.
-                ulong dupTicket = 0;
-                double dupVolume = 0.0;
-                if(CTradeMgrPreflight::FindFreshPositionForSend(symbolName, orderType, volume,
-                                                               dupTicket, dupVolume))
-                {
-                    m_lastExecutionReceipt.accepted = true;
-                    m_lastExecutionReceipt.filledVolume = dupVolume;
-                    m_lastExecutionReceipt.partialFill = (dupVolume + 1e-8 < volume);
-                    m_lastExecutionReceipt.note = "dedup_position_exists";
-                    executionConfirmed = true;
-                    PrintFormat("[EXECUTION-DEDUP] %s | retcode=%u but position ticket=%I64u already exists (%.2f of %.2f lots) - refusing to resend",
-                                symbolName, retcode, dupTicket, dupVolume, volume);
-                    LogTradeOperation("OPEN", symbolName, orderType, dupVolume, true,
-                                      StringFormat("retcode=%u dedup: position %I64u already open", tradeResult.retcode, dupTicket));
-                    break;
-                }
+                m_lastExecutionReceipt.submissionUncertain = true;
+                m_lastExecutionReceipt.note = "Submission requires broker reconciliation";
+                PrintFormat("[EXECUTION-UNCONFIRMED] %s | order=%I64u | retcode=%u | ownership retained",
+                            symbolName, tradeResult.order, tradeResult.retcode);
+                break;
+            }
 
+            if(resultPersisted && IsTransientTradeRetcode(retcode))
+            {
                 retryCount++;
                 if(retryCount < MAX_TRADE_RETRIES)
                 {
@@ -1419,7 +1529,7 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
             }
 
             // LOCKED/FROZEN can persist; allow only one bounded retry to avoid prolonged stall loops.
-            if(IsLimitedRetryRetcode(retcode) && retryCount == 0)
+            if(resultPersisted && IsLimitedRetryRetcode(retcode) && retryCount == 0)
             {
                 retryCount = 1;
                 PrintFormat("[EXECUTION-RETRY] %s | retcode=%u | single_retry=1",
@@ -1432,19 +1542,14 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
         }
         else
         {
-            if(IsSuccessfulFillRetcode(tradeResult.retcode))
+            if(executionConfirmed)
             {
                 m_lastExecutionReceipt.accepted = true;
-                if(m_lastExecutionReceipt.filledVolume <= 0.0)
-                    m_lastExecutionReceipt.filledVolume = volume;
-                m_lastExecutionReceipt.partialFill = ((tradeResult.retcode == TRADE_RETCODE_DONE_PARTIAL) ||
-                                                      (m_lastExecutionReceipt.filledVolume > 0.0 &&
-                                                       m_lastExecutionReceipt.filledVolume + 1e-8 < volume));
-                executionConfirmed = true;
             }
             else
             {
-                executionConfirmed = ConfirmExecutionReceipt(symbolName, orderType, volume, executionPrice, tradeResult);
+                m_lastExecutionReceipt.accepted = false;
+                m_lastExecutionReceipt.note = "Broker fill not yet confirmable";
             }
 
             lastRetcode = tradeResult.retcode;
@@ -1485,9 +1590,10 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
                                               m_lastExecutionReceipt.slippagePoints,
                                               m_lastExecutionReceipt.roundTripMs,
                                               m_lastExecutionReceipt.retcode);
-            LogTradeOperation("OPEN", symbolName, orderType, m_lastExecutionReceipt.filledVolume, true, tradeDetails);
+            if(executionConfirmed)
+                LogTradeOperation("OPEN", symbolName, orderType, m_lastExecutionReceipt.filledVolume, true, tradeDetails);
 
-            if(stopLoss > 0.0 || takeProfit > 0.0)
+            if(executionConfirmed && (stopLoss > 0.0 || takeProfit > 0.0))
             {
                 double entryPrice = m_lastExecutionReceipt.averagePrice;
                 if(entryPrice <= 0.0)
@@ -1504,6 +1610,7 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
             }
             if(!executionConfirmed && !m_lastExecutionReceipt.accepted)
             {
+                m_lastExecutionReceipt.submissionUncertain = true;
                 PrintFormat("[EXECUTION-UNCONFIRMED] %s | request_id=%u | order=%I64u | deal=%I64u | retcode=%u | note=%s",
                             symbolName,
                             m_lastExecutionReceipt.requestId,
@@ -1521,12 +1628,107 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
     else if(!executionConfirmed && lastRetcode != 0)
         PrintFormat("[TRADE-FAILED] %s | retcode=%u | retries=%d", symbolName, lastRetcode, retryCount);
 
+    if(!executionConfirmed && finalDefiniteFailure)
+        m_asyncExecutor.ReleaseDefiniteSynchronousFailure(reservationOwnerTag);
     if(!executionConfirmed)
         m_lastExecutionReceipt.retryCount = retryCount;
 
     UpdateExecutionMetrics(m_lastExecutionReceipt);
 
     return executionConfirmed;
+}
+
+bool CTradeManager::ValidateFinalExecution(const string symbolName,
+                                           const ENUM_ORDER_TYPE orderType,
+                                           const double volume,
+                                           const double executionPrice,
+                                           const double stopLoss,
+                                           const double takeProfit,
+                                           const double approvedRiskPercent,
+                                           string &reason)
+{
+    if(!MathIsValidNumber(approvedRiskPercent) || approvedRiskPercent <= 0.0)
+    {
+        reason = "Missing approved risk budget";
+        return false;
+    }
+
+    double denominator = CRiskMath::GetRiskDenominator();
+    double tickValue = SymbolInfoDouble(symbolName, SYMBOL_TRADE_TICK_VALUE);
+    double tickSize = SymbolInfoDouble(symbolName, SYMBOL_TRADE_TICK_SIZE);
+    double stopDistance = MathAbs(executionPrice - stopLoss);
+    if(!MathIsValidNumber(denominator) || denominator <= 0.0 ||
+       !MathIsValidNumber(tickValue) || tickValue <= 0.0 ||
+       !MathIsValidNumber(tickSize) || tickSize <= 0.0 ||
+       !MathIsValidNumber(stopDistance) || stopDistance <= 0.0 ||
+       (orderType == ORDER_TYPE_BUY && stopLoss >= executionPrice) ||
+       (orderType == ORDER_TYPE_SELL && stopLoss <= executionPrice))
+    {
+        reason = "Final stop risk is not measurable";
+        return false;
+    }
+
+    double actualRiskPercent = ((stopDistance / tickSize) * tickValue * volume / denominator) * 100.0;
+    if(!MathIsValidNumber(actualRiskPercent) || actualRiskPercent > approvedRiskPercent + 0.000001)
+    {
+        reason = StringFormat("Repriced stop risk %.4f%% exceeds approved %.4f%%",
+                              actualRiskPercent, approvedRiskPercent);
+        return false;
+    }
+
+    MqlTick tick;
+    if(!SymbolInfoTick(symbolName, tick) || !MathIsValidNumber(tick.bid) || !MathIsValidNumber(tick.ask) ||
+       tick.bid <= 0.0 || tick.ask <= 0.0)
+    {
+        reason = "Final broker margin check has no valid quote";
+        return false;
+    }
+
+    long fillingFlags = 0;
+    long executionMode = 0;
+    if(!SymbolInfoInteger(symbolName, SYMBOL_FILLING_MODE, fillingFlags) ||
+       !SymbolInfoInteger(symbolName, SYMBOL_TRADE_EXEMODE, executionMode))
+    {
+        reason = "Final broker margin check has no execution settings";
+        return false;
+    }
+
+    ENUM_ORDER_TYPE_FILLING fillingMode = ORDER_FILLING_RETURN;
+    if((fillingFlags & SYMBOL_FILLING_IOC) != 0)
+        fillingMode = ORDER_FILLING_IOC;
+    else if((fillingFlags & SYMBOL_FILLING_FOK) != 0)
+        fillingMode = ORDER_FILLING_FOK;
+    else if(executionMode == SYMBOL_TRADE_EXECUTION_MARKET)
+    {
+        reason = "Final broker margin check has no supported fill policy";
+        return false;
+    }
+
+    MqlTradeRequest request;
+    MqlTradeCheckResult marginCheck;
+    ZeroMemory(request);
+    ZeroMemory(marginCheck);
+    request.action = TRADE_ACTION_DEAL;
+    request.symbol = symbolName;
+    request.volume = volume;
+    request.type = orderType;
+    request.price = executionPrice;
+    request.sl = stopLoss;
+    request.tp = takeProfit;
+    request.type_filling = fillingMode;
+
+    ResetLastError();
+    if(!OrderCheck(request, marginCheck) || marginCheck.retcode != 0 ||
+       !MathIsValidNumber(marginCheck.margin) || marginCheck.margin <= 0.0 ||
+       !MathIsValidNumber(marginCheck.margin_free) || marginCheck.margin_free <= 0.0 ||
+       !MathIsValidNumber(marginCheck.margin_level) || marginCheck.margin_level <= 0.0)
+    {
+        reason = StringFormat("Final broker margin check failed: retcode=%u error=%d %s",
+                              marginCheck.retcode, GetLastError(), marginCheck.comment);
+        return false;
+    }
+
+    return true;
 }
 
 double CTradeManager::NormalizePrice(const string symbolName, const double price)
@@ -1912,9 +2114,13 @@ bool CTradeManager::OpenPosition(const string symbol,
                                 const double takeProfitPips,
                                 const string comment,
                                 const uint magicNumber,
-                                const string intentId)
+                                const string intentId,
+                                const double approvedRiskPercent,
+                                const string reservationOwnerTag)
 {
+    m_lastSubmissionAttempted = false;
     double normalizedVolume = NormalizeVolume(symbol, volume);
+    ResetExecutionReceipt(symbol, normalizedVolume);
     if(normalizedVolume <= 0.0)
     {
         LogError(StringFormat("Invalid normalized volume %.3f (requested %.3f)", normalizedVolume, volume), symbol);
@@ -1933,7 +2139,9 @@ bool CTradeManager::OpenPosition(const string symbol,
     m_pendingExplicitMagic = (ulong)magicNumber;
 
     bool executed = ExecuteMarketOrder(symbol, orderType, normalizedVolume, price, stopLossPips,
-                                       takeProfitPips, comment, intentId);
+                                       takeProfitPips, comment, intentId, approvedRiskPercent,
+                                       reservationOwnerTag);
+    m_pendingExplicitMagic = 0;
 
     if(executed)
     {
@@ -1990,8 +2198,11 @@ bool CTradeManager::NormalizeAndValidateStops(const string symbol,
 // here because they need CTradeManager-owned pricing, ATR cache and slippage config.
 bool CTradeManager::SendTradeAsync(ENUM_ORDER_TYPE orderType, const string symbol,
                                    double lot, double price, double sl, double tp,
-                                   ulong magic, int timeoutMs, double riskReservedPct)
+                                   ulong magic, int timeoutMs, double riskReservedPct,
+                                   const string idempotencyKey)
 {
+    m_lastSubmissionAttempted = false;
+    m_lastExecutionReceipt.submissionUncertain = false;
     if(!m_asyncExecutor.CheckSendGuards(symbol, lot))
         return false;
 
@@ -2029,8 +2240,29 @@ bool CTradeManager::SendTradeAsync(ENUM_ORDER_TYPE orderType, const string symbo
     ApplyFillingModeForSymbol(symbol);
     UpdateDynamicSlippage(symbol);
 
-    return m_asyncExecutor.SubmitAsync(orderType, symbol, normalizedLot, executionPrice, sl, tp,
-                                       magic, timeoutMs, m_slippage, m_trade.RequestTypeFilling(), riskReservedPct);
+    string stopError = "";
+    if(!NormalizeAndValidateStops(symbol, orderType, executionPrice, tp, sl, tp, stopError))
+    {
+        PrintFormat("[ASYNC-TRADE-BLOCKED] %s | reason=%s", symbol, stopError);
+        return false;
+    }
+
+    string finalExecutionReason = "";
+    if(!ValidateFinalExecution(symbol, orderType, normalizedLot, executionPrice,
+                               sl, tp, riskReservedPct, finalExecutionReason))
+    {
+        PrintFormat("[ASYNC-TRADE-BLOCKED] %s | reason=%s", symbol, finalExecutionReason);
+        return false;
+    }
+
+    bool submissionAttempted = false;
+    bool sent = m_asyncExecutor.SubmitAsync(orderType, symbol, normalizedLot, executionPrice, sl, tp,
+                                       magic, timeoutMs, m_slippage, m_trade.RequestTypeFilling(),
+                                       riskReservedPct, idempotencyKey, submissionAttempted);
+    m_lastSubmissionAttempted = submissionAttempted;
+    m_lastExecutionReceipt.submissionUncertain = submissionAttempted &&
+                                                  m_asyncExecutor.HasAsyncReservationOwner(idempotencyKey);
+    return sent;
 }
 
 void CTradeManager::ProcessTradeTransaction(const MqlTradeTransaction &trans,

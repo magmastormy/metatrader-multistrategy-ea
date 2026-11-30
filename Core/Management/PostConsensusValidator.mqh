@@ -57,6 +57,10 @@ private:
     bool   m_enableVPINFilter;
     double m_baseSpreadATRRatio;
     double m_syntheticSpreadATRRatio;
+    double m_atrCrisisRatioThreshold;
+    double m_atrCrisisRatioThresholdSynthetic;
+    double m_atrCrisisRatioThresholdVolatility;
+    double m_atrCrisisRatioThresholdDefault;
 
 public:
     CPostConsensusValidator() : m_src(NULL),
@@ -68,7 +72,11 @@ public:
                                 m_enableOFIProxy(false),
                                 m_enableVPINFilter(false),
                                 m_baseSpreadATRRatio(VALIDATOR_BASE_SPREAD_ATR_RATIO),
-                                m_syntheticSpreadATRRatio(VALIDATOR_SYNTHETIC_SPREAD_ATR_RATIO) {}
+                                m_syntheticSpreadATRRatio(VALIDATOR_SYNTHETIC_SPREAD_ATR_RATIO),
+                                m_atrCrisisRatioThreshold(5.0),
+                                m_atrCrisisRatioThresholdSynthetic(15.0),
+                                m_atrCrisisRatioThresholdVolatility(10.0),
+                                m_atrCrisisRatioThresholdDefault(8.0) {}
 
     void SetSource(const CEnterpriseStrategyManager* src) { m_src = src; }
 
@@ -85,8 +93,8 @@ public:
                                bool &atrReady, bool &atrLongReady,
                                SPostConsensusValidation &result,
                                ENUM_TRADE_SIGNAL signal, double confidence);
-    bool   CheckOFIConfirmation(const string symbol, ENUM_TRADE_SIGNAL signal, double confidence, ulong scanCycleId);
-    bool   CheckVPINFilter(const string symbol, ENUM_TRADE_SIGNAL signal, double confidence, ulong scanCycleId);
+    bool   CheckOFIConfirmation(const string symbol, ENUM_TRADE_SIGNAL signal, double confidence, ulong scanCycleId, string &reason);
+    bool   CheckVPINFilter(const string symbol, ENUM_TRADE_SIGNAL signal, double confidence, ulong scanCycleId, string &reason);
     double GetATRDirect(const string symbol, int period, bool &ready);
     double GetATRCrisisThreshold(const string symbol);
     bool   IsSyntheticSymbolForValidation(const string symbol);
@@ -94,7 +102,9 @@ public:
 
     void SetValidatorConfig(double intrabarMinQuality, double newBarMinQuality, double hardSpreadCutoff,
                             bool enableOFI, bool enableVPIN,
-                            double baseSpreadATRRatio, double syntheticSpreadATRRatio);
+                            double baseSpreadATRRatio, double syntheticSpreadATRRatio,
+                            double atrCrisisRatioThreshold, double atrCrisisRatioThresholdSynthetic,
+                            double atrCrisisRatioThresholdVolatility, double atrCrisisRatioThresholdDefault);
 };
 
 SPostConsensusValidation CPostConsensusValidator::ValidateSignal(const string symbol,
@@ -156,17 +166,20 @@ SPostConsensusValidation CPostConsensusValidator::ValidateSignal(const string sy
         return result;
     }
 
-    if(m_enableOFIProxy && !CheckOFIConfirmation(symbol, signal, confidence, scanCycleId))
+    string microstructureReason = "";
+    if(m_enableOFIProxy &&
+       !CheckOFIConfirmation(symbol, signal, confidence, scanCycleId, microstructureReason))
     {
         result.passed = false;
-        result.vetoReason = "ofi_contradiction";
+        result.vetoReason = microstructureReason;
         return result;
     }
 
-    if(m_enableVPINFilter && !CheckVPINFilter(symbol, signal, confidence, scanCycleId))
+    if(m_enableVPINFilter &&
+       !CheckVPINFilter(symbol, signal, confidence, scanCycleId, microstructureReason))
     {
         result.passed = false;
-        result.vetoReason = "vpin_toxicity";
+        result.vetoReason = microstructureReason;
         return result;
     }
 
@@ -189,9 +202,15 @@ bool CPostConsensusValidator::CheckHardSpreadCutoff(const string symbol,
     double ask = SymbolInfoDouble(symbol, SYMBOL_ASK);
     double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
 
-    if(point <= 0.0) point = 0.00001;
-    double spread = (ask > 0.0 && bid > 0.0 && ask >= bid) ? (ask - bid) : 0.0;
-    double spreadPts = spread / point;
+    if(!MathIsValidNumber(point) || point <= 0.0 ||
+       !MathIsValidNumber(bid) || !MathIsValidNumber(ask) ||
+       bid <= 0.0 || ask <= 0.0 || ask <= bid)
+    {
+        result.passed = false;
+        result.vetoReason = "spread_unavailable";
+        return false;
+    }
+    double spreadPts = (ask - bid) / point;
 
     if(spreadPts > m_hardSpreadCutoffPoints)
     {
@@ -234,22 +253,27 @@ bool CPostConsensusValidator::CheckExogenousFilters(const string symbol,
     atrValue = GetATRDirect(symbol, 14, atrReady);
     atrLongValue = GetATRDirect(symbol, 50, atrLongReady);
 
-    if(!atrReady || !atrLongReady || atrLongValue <= 1e-9)
+    if(!atrReady || !atrLongReady ||
+       !MathIsValidNumber(atrValue) || !MathIsValidNumber(atrLongValue) ||
+       atrValue <= 1e-9 || atrLongValue <= 1e-9)
     {
-        // Missing ATR never vetoes: the signal passes unmeasured
         result.atrReady = false;
-        return true;
+        exogenousPass = false;
+        exogenousReason = "required ATR data unavailable";
+        PrintFormat("[POST-CONSENSUS-FILTER] %s | filter=atr_readiness | VETO | signal=%s conf=%.2f",
+                    symbol, EnumToString(signal), confidence);
+        return false;
     }
 
     result.atrReady = true;
     result.atrValue = atrValue;
     result.atrLongValue = atrLongValue;
     double rawAtrRatio = atrValue / atrLongValue;
-    result.atrRatio = MathMin(rawAtrRatio, 10.0);
+    result.atrRatio = rawAtrRatio;
 
     // Crisis gate: ATR14/ATR50 above the symbol ceiling vetoes
     double atrCrisisThreshold = GetATRCrisisThreshold(symbol);
-    if(result.atrRatio > atrCrisisThreshold)
+    if(rawAtrRatio > atrCrisisThreshold)
     {
         exogenousPass = false;
         exogenousReason = StringFormat("ATR ratio crisis gate: %.3f > %.3f (ATR14 %.5f / ATR50 %.5f, raw %.3f)",
@@ -312,18 +336,24 @@ bool CPostConsensusValidator::CheckExogenousFilters(const string symbol,
 bool CPostConsensusValidator::CheckOFIConfirmation(const string symbol,
                                                    ENUM_TRADE_SIGNAL signal,
                                                    double confidence,
-                                                   ulong scanCycleId)
+                                                   ulong scanCycleId,
+                                                   string &reason)
 {
+    reason = "";
     COrderFlowImbalanceEngine* ofiEngine = (m_src != NULL) ? m_src.GetOFIEngineConst() : NULL;
 
-    // Unwired / not warmed up / neutral OFI all pass through. Only a directional OFI
-    // that contradicts consensus with |ofi_z| >= 1.0 vetoes; milder divergence is
-    // logged but allowed (openness refinement).
-    if(ofiEngine == NULL) return true;
+    if(ofiEngine == NULL)
+    {
+        reason = "ofi_unavailable";
+        PrintFormat("[POST-CONSENSUS-FILTER] %s | filter=ofi_readiness | VETO | enabled OFI engine unavailable", symbol);
+        return false;
+    }
 
     if(!ofiEngine.IsWarmedUp())
     {
-        return true;
+        reason = "ofi_not_ready";
+        PrintFormat("[POST-CONSENSUS-FILTER] %s | filter=ofi_readiness | VETO | enabled OFI engine is not warmed up", symbol);
+        return false;
     }
 
     ENUM_TRADE_SIGNAL ofiSignal = ofiEngine.GetSignal();
@@ -338,6 +368,7 @@ bool CPostConsensusValidator::CheckOFIConfirmation(const string symbol,
         double ofiValue = ofiEngine.GetOFI();
         if(MathAbs(ofiValue) >= 1.0)
         {
+            reason = "ofi_contradiction";
             PrintFormat("[POST-CONSENSUS-FILTER] %s | filter=ofi_contradiction | signal=%s conf=%.2f | ofi=%s ofi_z=%.2f",
                         symbol, EnumToString(signal), confidence, EnumToString(ofiSignal), ofiValue);
             PrintFormat("[SIGNAL-REJECTED] cycle=%I64u | %s | reason=ofi_contradiction | consensus=%s ofi=%s ofi_z=%.2f | conf=%.2f",
@@ -354,13 +385,17 @@ bool CPostConsensusValidator::CheckOFIConfirmation(const string symbol,
 bool CPostConsensusValidator::CheckVPINFilter(const string symbol,
                                               ENUM_TRADE_SIGNAL signal,
                                               double confidence,
-                                              ulong scanCycleId)
+                                              ulong scanCycleId,
+                                              string &reason)
 {
-    // Fail open on absent data: stopped building VPIN filters for synthetic-index
-    // symbols because their brokers publish no traded volume, so NULL means "not measurable
-    // here", not "toxic".
+    reason = "";
     CVPINFilter* vpinFilter = (m_src != NULL) ? m_src.GetVPINFilterConst() : NULL;
-    if(vpinFilter == NULL || !vpinFilter.IsWarmedUp()) return true;
+    if(vpinFilter == NULL || !vpinFilter.IsWarmedUp())
+    {
+        reason = "vpin_unavailable";
+        PrintFormat("[POST-CONSENSUS-FILTER] %s | filter=vpin_readiness | VETO | enabled VPIN filter has no warmed-up measurement", symbol);
+        return false;
+    }
 
     double vpinValue = vpinFilter.GetVPIN();
     double mult = vpinFilter.GetPositionSizeMultiplier();
@@ -371,6 +406,7 @@ bool CPostConsensusValidator::CheckVPINFilter(const string symbol,
     // to compare against, which sat above the configured EXTREME line and never fired.
     if(vpinFilter.ShouldBlockNewPositions())
     {
+        reason = "vpin_toxicity";
         PrintFormat("[POST-CONSENSUS-FILTER] %s | filter=vpin_extreme | VETO | signal=%s conf=%.2f | VPIN=%.3f >= extreme=%.3f | size_mult=%.3f | new positions blocked until toxicity drops below the threshold",
                     symbol, EnumToString(signal), confidence, vpinValue,
                     vpinFilter.GetExtremeThreshold(), mult);
@@ -415,11 +451,21 @@ double CPostConsensusValidator::GetATRDirect(const string symbol, int period, bo
 
 double CPostConsensusValidator::GetATRCrisisThreshold(const string symbol)
 {
-    if(IsSyntheticSymbolForValidation(symbol))
+    CMultiAssetProfiler* profiler = (m_src != NULL) ? m_src.GetMultiAssetProfilerConst() : NULL;
+    if(profiler != NULL)
     {
-        return 2.5;
+        SAssetProfile profile = profiler.GetProfile(symbol);
+        if(profile.assetClass == ASSET_DERIV_VOLATILITY)
+            return m_atrCrisisRatioThresholdVolatility;
+        if(IsSyntheticAssetClass(profile.assetClass))
+            return m_atrCrisisRatioThresholdSynthetic;
+        return m_atrCrisisRatioThresholdDefault;
     }
-    return 2.0; // ATR14/ATR50 crisis ceiling: 2.5 synthetic, 2.0 forex
+    if(StringFind(symbol, "Volatility") >= 0)
+        return m_atrCrisisRatioThresholdVolatility;
+    if(IsSyntheticSymbolForValidation(symbol))
+        return m_atrCrisisRatioThresholdSynthetic;
+    return m_atrCrisisRatioThresholdDefault;
 }
 
 bool CPostConsensusValidator::IsSyntheticSymbolForValidation(const string symbol)
@@ -478,7 +524,11 @@ void CPostConsensusValidator::SetValidatorConfig(double intrabarMinQuality,
                                                  bool enableOFI,
                                                  bool enableVPIN,
                                                  double baseSpreadATRRatio,
-                                                 double syntheticSpreadATRRatio)
+                                                 double syntheticSpreadATRRatio,
+                                                 double atrCrisisRatioThreshold,
+                                                 double atrCrisisRatioThresholdSynthetic,
+                                                 double atrCrisisRatioThresholdVolatility,
+                                                 double atrCrisisRatioThresholdDefault)
 {
     m_validatorIntrabarMinQuality = MathMax(0.0, MathMin(1.0, intrabarMinQuality));
     m_validatorNewBarMinQuality = MathMax(0.0, MathMin(1.0, newBarMinQuality));
@@ -488,6 +538,10 @@ void CPostConsensusValidator::SetValidatorConfig(double intrabarMinQuality,
     m_enableVPINFilter = enableVPIN;
     m_baseSpreadATRRatio = baseSpreadATRRatio;
     m_syntheticSpreadATRRatio = syntheticSpreadATRRatio;
+    m_atrCrisisRatioThreshold = atrCrisisRatioThreshold;
+    m_atrCrisisRatioThresholdSynthetic = atrCrisisRatioThresholdSynthetic;
+    m_atrCrisisRatioThresholdVolatility = atrCrisisRatioThresholdVolatility;
+    m_atrCrisisRatioThresholdDefault = atrCrisisRatioThresholdDefault;
 }
 
 #endif // POST_CONSENSUS_VALIDATOR_MQH

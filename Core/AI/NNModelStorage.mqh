@@ -16,6 +16,7 @@ void NNModelStorage_EnsureFolders();
 bool NNModelStorage_CopyBinaryFile(const string sourceFile, const string targetFile);
 bool NNModelStorage_FileChecksum(const string filePath, long &sizeOut, uchar &checksumOut);
 bool NNModelStorage_PromoteTempToPrimary(const string tempFile, const string primaryFile, const string backupFile);
+bool NNModelStorage_RestorePrimaryFromBackup(const string primaryFile, const string backupFile);
 bool NNModelStorage_ArchiveOldCheckpoint(const string sourceFile, const string archivePath);
 
 // Function implementations
@@ -161,29 +162,52 @@ bool NNModelStorage_PromoteTempToPrimary(const string tempFile,
                                          const string primaryFile,
                                          const string backupFile)
 {
-    if(!FileIsExist(tempFile, FILE_COMMON))
+    long tempSize = 0;
+    uchar tempChecksum = 0;
+    if(!NNModelStorage_FileChecksum(tempFile, tempSize, tempChecksum) || tempSize <= 0)
         return false;
 
-    if(FileIsExist(primaryFile, FILE_COMMON))
-    {
-        if(!NNModelStorage_CopyBinaryFile(primaryFile, backupFile))
-            return false;
-    }
+    if(FileIsExist(primaryFile, FILE_COMMON) &&
+       !NNModelStorage_CopyBinaryFile(primaryFile, backupFile))
+        return false;
 
-    if(!NNModelStorage_CopyBinaryFile(tempFile, primaryFile))
+    const string stagedFile = primaryFile + ".promote";
+    if(!NNModelStorage_CopyBinaryFile(tempFile, stagedFile))
+        return false;
+
+    long stagedSize = 0;
+    uchar stagedChecksum = 0;
+    if(!NNModelStorage_FileChecksum(stagedFile, stagedSize, stagedChecksum) ||
+       stagedSize != tempSize || stagedChecksum != tempChecksum)
     {
-        if(FileIsExist(backupFile, FILE_COMMON))
-        {
-            bool restored = NNModelStorage_CopyBinaryFile(backupFile, primaryFile);
-            if(restored)
-                PrintFormat("[NN-STORAGE] Restored primary from backup for %s", primaryFile);
-            else
-                PrintFormat("[NN-STORAGE] ERROR: Restore from backup failed for %s", primaryFile);
-        }
+        FileDelete(stagedFile, FILE_COMMON);
         return false;
     }
 
+    if(!FileMove(stagedFile, FILE_COMMON, primaryFile, FILE_REWRITE | FILE_COMMON))
+    {
+        FileDelete(stagedFile, FILE_COMMON);
+        return false;
+    }
     FileDelete(tempFile, FILE_COMMON);
+    return true;
+}
+
+bool NNModelStorage_RestorePrimaryFromBackup(const string primaryFile, const string backupFile)
+{
+    long backupSize = 0;
+    uchar backupChecksum = 0;
+    if(!NNModelStorage_FileChecksum(backupFile, backupSize, backupChecksum) || backupSize <= 0)
+        return false;
+
+    const string stagedFile = primaryFile + ".restore";
+    if(!NNModelStorage_CopyBinaryFile(backupFile, stagedFile))
+        return false;
+    if(!FileMove(stagedFile, FILE_COMMON, primaryFile, FILE_REWRITE | FILE_COMMON))
+    {
+        FileDelete(stagedFile, FILE_COMMON);
+        return false;
+    }
     return true;
 }
 

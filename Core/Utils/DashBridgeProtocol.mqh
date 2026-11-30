@@ -67,6 +67,11 @@ private:
    double m_aiMetaAvgConf;
    int    m_aiMetaSamplesSince;
 
+   string m_executionMode;
+   string m_strategiesJson;
+   string m_consensusJson;
+   string m_scalpJson;
+
 public:
                      CDashBridgeProtocol();
 
@@ -97,12 +102,19 @@ public:
    void              SetPythonBridgeData(bool connected, const string &version,
                                          int requests, int ok, int errors);
 
+   void              ClearAIData() { m_aiNnActive = false; }
+
+   void              SetRuntimeData(const string &executionMode, const string &strategiesJson,
+                                     const string &consensusJson, const string &scalpJson);
+
    string            BuildRiskJson() const;
    string            BuildPerformanceJson() const;
    string            BuildAIJson() const;
    string            BuildPythonBridgeJson() const;
-   static string     BuildStrategiesJson();
-   static string     BuildConsensusJson();
+   string            BuildStrategiesJson() const { return m_strategiesJson; }
+   string            BuildConsensusJson() const { return m_consensusJson; }
+   string            BuildScalpJson() const { return m_scalpJson; }
+   string            BuildExecutionModeJson() const;
 };
 
 CDashBridgeProtocol::CDashBridgeProtocol()
@@ -146,24 +158,29 @@ void CDashBridgeProtocol::Reset()
    m_aiNnConf = 0.0;
    m_aiNnLabels = 0;
    m_aiNnSteps = 0;
-   m_aiNnConformalQ = 1.0;
-   m_aiNnConformalAlpha = 0.05;
-   m_aiNnAssetClass = 9;
-   m_aiNnBarrierK = 1.5;
-   m_aiNnBarrierVertBars = 20;
+   m_aiNnConformalQ = 0.0;
+   m_aiNnConformalAlpha = -1.0;
+   m_aiNnAssetClass = -1;
+   m_aiNnBarrierK = -1.0;
+   m_aiNnBarrierVertBars = -1;
    m_aiNnTradeLinked = 0;
    m_aiNnNormReady = false;
-   m_aiRegime = "RANGE";
-   m_aiRegimeTrend = 0.25;
-   m_aiRegimeRange = 0.25;
-   m_aiRegimeVolatile = 0.25;
-   m_aiRegimeSpike = 0.25;
-   m_aiMetaFeatures = 65;
-   m_aiMetaCooldown = 50;
-   m_aiMetaEarlyStop = 20;
-   m_aiMetaWinRate = 0.5;
-   m_aiMetaAvgConf = 0.5;
+   m_aiRegime = "UNKNOWN";
+   m_aiRegimeTrend = -1.0;
+   m_aiRegimeRange = -1.0;
+   m_aiRegimeVolatile = -1.0;
+   m_aiRegimeSpike = -1.0;
+   m_aiMetaFeatures = 0;
+   m_aiMetaCooldown = 0;
+   m_aiMetaEarlyStop = 0;
+   m_aiMetaWinRate = -1.0;
+   m_aiMetaAvgConf = -1.0;
    m_aiMetaSamplesSince = 0;
+
+   m_executionMode = "UNKNOWN";
+   m_strategiesJson = "\"strategies\":[]";
+   m_consensusJson = "\"consensus\":{\"symbols\":{}}";
+   m_scalpJson = "\"scalp\":{\"available\":false}";
 }
 
 void CDashBridgeProtocol::SetAIData(bool nnActive, const string &nnSignal, double nnConf,
@@ -246,6 +263,15 @@ void CDashBridgeProtocol::SetPythonBridgeData(bool connected, const string &vers
    m_pyErrors = errors;
 }
 
+void CDashBridgeProtocol::SetRuntimeData(const string &executionMode, const string &strategiesJson,
+                                        const string &consensusJson, const string &scalpJson)
+{
+   m_executionMode = executionMode;
+   m_strategiesJson = strategiesJson;
+   m_consensusJson = consensusJson;
+   m_scalpJson = scalpJson;
+}
+
 string CDashBridgeProtocol::BuildRiskJson() const
 {
    string json = "\"risk\":{";
@@ -284,48 +310,62 @@ string CDashBridgeProtocol::BuildPerformanceJson() const
 string CDashBridgeProtocol::BuildAIJson() const
 {
    string json = "\"ai\":{";
-
-   // Hardcoded inactive: onnx / ensemble / transformer have no injected snapshot fields.
    json += "\"onnx\":{\"active\":false},";
-
    json += "\"ensemble\":{\"active\":false},";
-
    json += "\"transformer\":{\"active\":false},";
 
-   json += "\"nn\":{";
-   json += "\"active\":" + (m_aiNnActive ? "true" : "false") + ",";
+   if(!m_aiNnActive)
+      return json + "\"neural_net\":{\"active\":false}}";
+
+   json += "\"neural_net\":{";
+   json += "\"active\":true,";
    json += "\"signal\":\"" + CDashBridgeJson::EscapeJsonString(m_aiNnSignal) + "\",";
    json += "\"confidence\":" + DoubleToString(m_aiNnConf, 4) + ",";
-   json += "\"labels\":" + IntegerToString(m_aiNnLabels) + ",";
-   json += "\"steps\":" + IntegerToString(m_aiNnSteps) + ",";
-   json += "\"conformal_q\":" + DoubleToString(m_aiNnConformalQ, 4) + ",";
-   json += "\"conformal_alpha\":" + DoubleToString(m_aiNnConformalAlpha, 4) + ",";
+   json += "\"labels_resolved\":" + IntegerToString(m_aiNnLabels) + ",";
+   json += "\"training_steps\":" + IntegerToString(m_aiNnSteps) + ",";
+   json += "\"conformal_quantile\":" + DoubleToString(m_aiNnConformalQ, 4) + ",";
    json += "\"asset_class\":" + IntegerToString(m_aiNnAssetClass) + ",";
    json += "\"barrier_k\":" + DoubleToString(m_aiNnBarrierK, 2) + ",";
    json += "\"barrier_vert_bars\":" + IntegerToString(m_aiNnBarrierVertBars) + ",";
-   json += "\"trade_linked\":" + IntegerToString(m_aiNnTradeLinked) + ",";
-   json += "\"norm_ready\":" + (m_aiNnNormReady ? "true" : "false");
+   json += "\"trade_linked_labels\":" + IntegerToString(m_aiNnTradeLinked) + ",";
+   json += "\"normalization_ready\":" + (m_aiNnNormReady ? "true" : "false");
+   if(m_aiNnConformalAlpha >= 0.0 && MathIsValidNumber(m_aiNnConformalAlpha))
+      json += ",\"conformal_alpha\":" + DoubleToString(m_aiNnConformalAlpha, 4);
    json += "},";
 
-   json += "\"regime\":{";
-   json += "\"current\":\"" + CDashBridgeJson::EscapeJsonString(m_aiRegime) + "\",";
-   json += "\"trend\":" + DoubleToString(m_aiRegimeTrend, 4) + ",";
-   json += "\"range\":" + DoubleToString(m_aiRegimeRange, 4) + ",";
-   json += "\"volatile\":" + DoubleToString(m_aiRegimeVolatile, 4) + ",";
-   json += "\"spike\":" + DoubleToString(m_aiRegimeSpike, 4);
+   json += "\"regime\":{\"current\":\"" + CDashBridgeJson::EscapeJsonString(m_aiRegime) + "\"";
+   if(m_aiRegimeTrend >= 0.0 && MathIsValidNumber(m_aiRegimeTrend))
+   {
+      json += ",\"trend_prob\":" + DoubleToString(m_aiRegimeTrend, 4);
+   }
+   if(m_aiRegimeRange >= 0.0 && MathIsValidNumber(m_aiRegimeRange))
+   {
+      json += ",\"range_prob\":" + DoubleToString(m_aiRegimeRange, 4);
+   }
+   if(m_aiRegimeVolatile >= 0.0 && MathIsValidNumber(m_aiRegimeVolatile))
+   {
+      json += ",\"volatile_prob\":" + DoubleToString(m_aiRegimeVolatile, 4);
+   }
+   if(m_aiRegimeSpike >= 0.0 && MathIsValidNumber(m_aiRegimeSpike))
+      json += ",\"spike_prob\":" + DoubleToString(m_aiRegimeSpike, 4);
    json += "},";
 
-   json += "\"meta\":{";
+   json += "\"meta_labeler\":{";
    json += "\"features\":" + IntegerToString(m_aiMetaFeatures) + ",";
    json += "\"cooldown\":" + IntegerToString(m_aiMetaCooldown) + ",";
-   json += "\"early_stop\":" + IntegerToString(m_aiMetaEarlyStop) + ",";
-   json += "\"win_rate\":" + DoubleToString(m_aiMetaWinRate, 4) + ",";
-   json += "\"avg_conf\":" + DoubleToString(m_aiMetaAvgConf, 4) + ",";
-   json += "\"samples_since\":" + IntegerToString(m_aiMetaSamplesSince);
-   json += "}";
-
-   json += "}";
+   json += "\"early_stop_patience\":" + IntegerToString(m_aiMetaEarlyStop) + ",";
+   json += "\"samples_since_train\":" + IntegerToString(m_aiMetaSamplesSince);
+   if(m_aiMetaWinRate >= 0.0 && MathIsValidNumber(m_aiMetaWinRate))
+      json += ",\"recent_win_rate\":" + DoubleToString(m_aiMetaWinRate, 4);
+   if(m_aiMetaAvgConf >= 0.0 && MathIsValidNumber(m_aiMetaAvgConf))
+      json += ",\"recent_avg_confidence\":" + DoubleToString(m_aiMetaAvgConf, 4);
+   json += "}}";
    return json;
+}
+
+string CDashBridgeProtocol::BuildExecutionModeJson() const
+{
+   return "\"execution_mode\":\"" + CDashBridgeJson::EscapeJsonString(m_executionMode) + "\"";
 }
 
 string CDashBridgeProtocol::BuildPythonBridgeJson() const
@@ -338,16 +378,6 @@ string CDashBridgeProtocol::BuildPythonBridgeJson() const
    json += "\"errors\":" + IntegerToString(m_pyErrors);
    json += "}";
    return json;
-}
-
-string CDashBridgeProtocol::BuildStrategiesJson()
-{
-   return "\"strategies\":[]";
-}
-
-string CDashBridgeProtocol::BuildConsensusJson()
-{
-   return "\"consensus\":{\"symbols\":{}}";
 }
 
 #endif // CORE_DASHBRIDGE_PROTOCOL_MQH

@@ -177,7 +177,7 @@ public:
         datetime priorNyCloseGmt = 0;
         for(int back = 1; back <= 4 && priorNyCloseGmt == 0; back++)
         {
-            datetime candidate = gmtDay - back * 86400 + (windowStartMin + 390) * 60;
+            datetime candidate = gmtDay - back * 86400 + (windowStartMin + 450) * 60;
             MqlDateTime candidateDt;
             TimeToStruct(candidate, candidateDt);
             if(candidateDt.day_of_week != 0 && candidateDt.day_of_week != 6)

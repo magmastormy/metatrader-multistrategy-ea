@@ -354,6 +354,7 @@ private:
     ENUM_TIMEFRAMES  m_timeframe;
     bool             m_initialized;
     bool             m_enableOnlineTraining;
+    bool             m_enableWeightMutation;
     bool             m_enableSelfLabeling;
     int              m_sampleIntervalSec;
     int              m_checkpointEveryLabeled;
@@ -565,6 +566,9 @@ private:
 
     void UpdateNormalizationStats(const double &rawFeatures[], const int size)
     {
+        if(!m_enableWeightMutation)
+            return;
+
         m_featureCount++;
 
         // Use EMA decay for adaptive normalization
@@ -651,7 +655,8 @@ private:
         }
 
         NormalizeFeatures(normalizedFeatures, FEATURE_VECTOR_SIZE);
-        m_regimeTracker.Update(rawFeatures[15], rawFeatures[8]);
+        if(m_enableWeightMutation)
+            m_regimeTracker.Update(rawFeatures[15], rawFeatures[8]);
         return true;
     }
 
@@ -722,6 +727,9 @@ private:
 
     void BackpropagateAndUpdate(const double &inputs[], const int targetClass)
     {
+        if(!m_enableWeightMutation)
+            return;
+
         double hidden1[];
         double hidden2[];
         double hidden3[];
@@ -962,6 +970,8 @@ private:
 
     void PushTrainingExample(const STrainingExample &example)
     {
+        if(!m_enableWeightMutation)
+            return;
         if(NN_MAX_TRAINING_EXAMPLES <= 0)
             return;
 
@@ -987,6 +997,9 @@ private:
                             const double signalConfidence,
                             const double &metaInput[])
     {
+        if(!m_enableWeightMutation)
+            return;
+
         STrainingExample example;
         example.Reset();
         int count = MathMin(featSize, FEATURE_VECTOR_SIZE);
@@ -1011,9 +1024,6 @@ private:
         if(closedBarTime <= 0 || closedBarTime == m_lastResolvedBarTime)
             return;
 
-        double currentHigh = iHigh(m_symbol, m_timeframe, 1);
-        double currentLow = iLow(m_symbol, m_timeframe, 1);
-
         int resolvedThisPass = 0;
 
         for(int i = 0; i < m_barrierCount; i++)
@@ -1021,16 +1031,23 @@ private:
             if(m_barrierBuffer[i].resolved)
                 continue;
 
-            // FIRST-PASS PURITY GUARD (Theme 2 audit): do not resolve on the same bar the
-            // barrier was recorded. At observation the feature bar (entryBarTime) IS the current
-            // closed bar, so its own wick can already breach ±K·ATR and would resolve "instantly"
-            // from a past bar — a look-back, not a forward test. Wait for a later bar to close.
-            if(m_barrierBuffer[i].entryBarTime > 0 && closedBarTime <= m_barrierBuffer[i].entryBarTime)
+            if(m_barrierBuffer[i].entryBarTime <= 0 || closedBarTime <= m_barrierBuffer[i].entryBarTime)
                 continue;
 
-            // Handle HOLD observations (signalClass=0): auto-resolve as neutral label
+            int entryShift = iBarShift(m_symbol, m_timeframe, m_barrierBuffer[i].entryBarTime, false);
+            int expiryShift = iBarShift(m_symbol, m_timeframe, m_barrierBuffer[i].expiryTime, false);
+            if(entryShift < 1 || iTime(m_symbol, m_timeframe, entryShift) != m_barrierBuffer[i].entryBarTime)
+                continue;
+            if(expiryShift < 1)
+                expiryShift = 1;
+
+            bool verticalHit = (closedBarTime >= m_barrierBuffer[i].expiryTime);
+
+            // HOLD remains an observation until its vertical horizon expires.
             if(m_barrierBuffer[i].signalClass == 0)
             {
+                if(!verticalHit)
+                    continue;
                 m_barrierBuffer[i].label = 0;  // HOLD -> label class 0
                 m_barrierBuffer[i].resolved = true;
                 AddTrainingExample(m_barrierBuffer[i].featureSnapshot,
@@ -1040,17 +1057,16 @@ private:
                                    m_barrierBuffer[i].predictionId,
                                    m_barrierBuffer[i].signalConfidence,
                                    m_barrierBuffer[i].metaInput);
-                m_conformal.SetCurrentRegime(m_regimeTracker.GetCurrentRegime());
-                m_conformal.AddScore(1.0 - m_barrierBuffer[i].signalConfidence);
-                m_conformal.UpdateACI(true);  // HOLD is the correct label when nothing happened
-                m_metaLabeler.AddSample(m_barrierBuffer[i].metaInput, 0);  // Not profitable
+                if(m_enableWeightMutation)
+                {
+                    m_conformal.SetCurrentRegime(m_regimeTracker.GetCurrentRegime());
+                    m_conformal.AddScore(1.0 - m_barrierBuffer[i].signalConfidence);
+                    m_conformal.UpdateACI(true);  // HOLD is the correct label when nothing happened
+                    m_metaLabeler.AddSample(m_barrierBuffer[i].metaInput, 0);  // Not profitable
+                }
                 resolvedThisPass++;
                 continue;
             }
-
-            bool upperHit = (currentHigh >= m_barrierBuffer[i].upperBarrier);
-            bool lowerHit = (currentLow <= m_barrierBuffer[i].lowerBarrier);
-            bool verticalHit = (TimeCurrent() >= m_barrierBuffer[i].expiryTime);
 
             // Minimum barrier width filter: reject labels where barriers are too tight
             // This prevents noisy labels from slippage/spread on small moves
@@ -1063,7 +1079,29 @@ private:
                     continue;
             }
 
+            bool historyComplete = true;
+            bool upperHit = false;
+            bool lowerHit = false;
             int directionalLabel = -1;
+            for(int scanShift = entryShift - 1; scanShift >= expiryShift; scanShift--)
+            {
+                datetime scanBarTime = iTime(m_symbol, m_timeframe, scanShift);
+                double scanHigh = iHigh(m_symbol, m_timeframe, scanShift);
+                double scanLow = iLow(m_symbol, m_timeframe, scanShift);
+                if(scanBarTime <= 0 || scanHigh <= 0.0 || scanLow <= 0.0)
+                {
+                    historyComplete = false;
+                    break;
+                }
+
+                upperHit = (scanHigh >= m_barrierBuffer[i].upperBarrier);
+                lowerHit = (scanLow <= m_barrierBuffer[i].lowerBarrier);
+                if(upperHit || lowerHit)
+                    break;
+            }
+            if(!historyComplete)
+                continue;
+
             if(upperHit && lowerHit)
             {
                 // Same-bar double touch: resolve adverse-first to match the Python
@@ -1087,9 +1125,12 @@ private:
             // prediction (not HOLD pseudo-labels), so the accuracy floor measures real edge.
             if(m_barrierBuffer[i].signalClass != 0)
             {
-                m_dirResolvedCount++;
-                if(directionalCorrect)
-                    m_dirCorrectCount++;
+                if(m_enableWeightMutation)
+                {
+                    m_dirResolvedCount++;
+                    if(directionalCorrect)
+                        m_dirCorrectCount++;
+                }
             }
             m_barrierBuffer[i].label = directionalLabel;
             m_barrierBuffer[i].resolved = true;
@@ -1100,14 +1141,17 @@ private:
                                m_barrierBuffer[i].predictionId,
                                m_barrierBuffer[i].signalConfidence,
                                m_barrierBuffer[i].metaInput);
-            m_conformal.SetCurrentRegime(m_regimeTracker.GetCurrentRegime());
-            m_conformal.AddScore(1.0 - m_barrierBuffer[i].signalConfidence);
-            m_conformal.UpdateACI(directionalCorrect);
-            m_metaLabeler.AddSample(m_barrierBuffer[i].metaInput, directionalCorrect ? 1 : 0);
-            // Track meta-labeler's own accuracy for enriched features
-            double metaPred = m_metaLabeler.Predict(m_barrierBuffer[i].metaInput);
-            bool metaCorrect = ((metaPred >= 0.5 && directionalCorrect) || (metaPred < 0.5 && !directionalCorrect));
-            m_metaLabeler.RecordOutcome(metaCorrect, m_barrierBuffer[i].signalConfidence);
+            if(m_enableWeightMutation)
+            {
+                m_conformal.SetCurrentRegime(m_regimeTracker.GetCurrentRegime());
+                m_conformal.AddScore(1.0 - m_barrierBuffer[i].signalConfidence);
+                m_conformal.UpdateACI(directionalCorrect);
+                m_metaLabeler.AddSample(m_barrierBuffer[i].metaInput, directionalCorrect ? 1 : 0);
+                // Track meta-labeler's own accuracy for enriched features
+                double metaPred = m_metaLabeler.Predict(m_barrierBuffer[i].metaInput);
+                bool metaCorrect = ((metaPred >= 0.5 && directionalCorrect) || (metaPred < 0.5 && !directionalCorrect));
+                m_metaLabeler.RecordOutcome(metaCorrect, m_barrierBuffer[i].signalConfidence);
+            }
             resolvedThisPass++;
         }
 
@@ -1208,6 +1252,8 @@ private:
 
     bool SaveCheckpointAtomic(const bool forceWrite)
     {
+        if(!m_enableWeightMutation)
+            return false;
         if(!m_initialized)
             return false;
         if(!forceWrite && m_labeledSinceCheckpoint <= 0)
@@ -1424,10 +1470,138 @@ private:
     {
         NNModelStorage_EnsureFolders();
         string primaryFile = NNModelStorage_GetPrimaryPath(m_symbol, m_timeframe, NN_CHECKPOINT_VERSION);
-        if(!FileIsExist(primaryFile, FILE_COMMON))
+        string backupFile = NNModelStorage_GetBackupPath(m_symbol, m_timeframe, NN_CHECKPOINT_VERSION);
+        CNeuralNetworkStrategy checkpoint;
+        checkpoint.m_symbol = m_symbol;
+        checkpoint.m_timeframe = m_timeframe;
+        checkpoint.m_enableOnlineTraining = m_enableOnlineTraining;
+        checkpoint.m_enableSelfLabeling = m_enableSelfLabeling;
+        if(checkpoint.LoadCheckpointFromFile(primaryFile))
+        {
+            ApplyCheckpointState(checkpoint);
+            return true;
+        }
+        if(!FileIsExist(backupFile, FILE_COMMON) ||
+           !NNModelStorage_RestorePrimaryFromBackup(primaryFile, backupFile))
+            return false;
+        if(checkpoint.LoadCheckpointFromFile(primaryFile))
+        {
+            ApplyCheckpointState(checkpoint);
+            return true;
+        }
+        m_lastLoadStatus = "BACKUP_LOAD_FAILED";
+        return false;
+    }
+
+    void ApplyCheckpointState(const CNeuralNetworkStrategy &loaded)
+    {
+        for(int i = 0; i < FEATURE_VECTOR_SIZE; i++)
+            for(int j = 0; j < 32; j++)
+                W1[i][j] = loaded.W1[i][j];
+        for(int i = 0; i < 32; i++)
+            for(int j = 0; j < 16; j++)
+                W2[i][j] = loaded.W2[i][j];
+        for(int i = 0; i < 16; i++)
+            for(int j = 0; j < 8; j++)
+                W3[i][j] = loaded.W3[i][j];
+        for(int i = 0; i < 8; i++)
+            for(int j = 0; j < 3; j++)
+                W4[i][j] = loaded.W4[i][j];
+        for(int i = 0; i < 32; i++) B1[i] = loaded.B1[i];
+        for(int i = 0; i < 16; i++) B2[i] = loaded.B2[i];
+        for(int i = 0; i < 8; i++) B3[i] = loaded.B3[i];
+        for(int i = 0; i < 3; i++) B4[i] = loaded.B4[i];
+
+        ArrayCopy(m_adamM, loaded.m_adamM);
+        ArrayCopy(m_adamV, loaded.m_adamV);
+        ArrayCopy(m_featureMean, loaded.m_featureMean);
+        ArrayCopy(m_featureM2, loaded.m_featureM2);
+        m_adamStep = loaded.m_adamStep;
+        m_featureCount = loaded.m_featureCount;
+        m_normalizationReady = loaded.m_normalizationReady;
+        m_lastCheckpointTimestamp = loaded.m_lastCheckpointTimestamp;
+        m_enableSelfLabeling = loaded.m_enableSelfLabeling;
+        m_sampleIntervalSec = loaded.m_sampleIntervalSec;
+        m_checkpointEveryLabeled = loaded.m_checkpointEveryLabeled;
+        m_epoch = loaded.m_epoch;
+        m_lastLoss = loaded.m_lastLoss;
+        m_trainingSteps = loaded.m_trainingSteps;
+        m_checkpointWrites = loaded.m_checkpointWrites;
+        m_totalObservations = loaded.m_totalObservations;
+        m_tradeLinkedLabels = loaded.m_tradeLinkedLabels;
+        m_resolvedLabelCount = loaded.m_resolvedLabelCount;
+
+        m_trainHead = loaded.m_trainHead;
+        m_trainCount = loaded.m_trainCount;
+        for(int i = 0; i < m_trainCount; i++)
+        {
+            m_trainingBuffer[i].labelClass = loaded.m_trainingBuffer[i].labelClass;
+            m_trainingBuffer[i].time = loaded.m_trainingBuffer[i].time;
+            m_trainingBuffer[i].linkedToTrade = loaded.m_trainingBuffer[i].linkedToTrade;
+            m_trainingBuffer[i].predictionId = loaded.m_trainingBuffer[i].predictionId;
+            m_trainingBuffer[i].signalConfidence = loaded.m_trainingBuffer[i].signalConfidence;
+            for(int j = 0; j < FEATURE_VECTOR_SIZE; j++)
+                m_trainingBuffer[i].inputs[j] = loaded.m_trainingBuffer[i].inputs[j];
+            for(int j = 0; j < ML_INPUT; j++)
+                m_trainingBuffer[i].metaInput[j] = loaded.m_trainingBuffer[i].metaInput[j];
+        }
+        m_barrierHead = loaded.m_barrierHead;
+        m_barrierCount = loaded.m_barrierCount;
+        for(int i = 0; i < m_barrierCount; i++)
+        {
+            m_barrierBuffer[i].signalClass = loaded.m_barrierBuffer[i].signalClass;
+            m_barrierBuffer[i].entryPrice = loaded.m_barrierBuffer[i].entryPrice;
+            m_barrierBuffer[i].upperBarrier = loaded.m_barrierBuffer[i].upperBarrier;
+            m_barrierBuffer[i].lowerBarrier = loaded.m_barrierBuffer[i].lowerBarrier;
+            m_barrierBuffer[i].expiryTime = loaded.m_barrierBuffer[i].expiryTime;
+            m_barrierBuffer[i].featureSize = loaded.m_barrierBuffer[i].featureSize;
+            m_barrierBuffer[i].label = loaded.m_barrierBuffer[i].label;
+            m_barrierBuffer[i].resolved = loaded.m_barrierBuffer[i].resolved;
+            m_barrierBuffer[i].predictionId = loaded.m_barrierBuffer[i].predictionId;
+            m_barrierBuffer[i].linkedToTrade = loaded.m_barrierBuffer[i].linkedToTrade;
+            m_barrierBuffer[i].signalConfidence = loaded.m_barrierBuffer[i].signalConfidence;
+            m_barrierBuffer[i].entryBarTime = loaded.m_barrierBuffer[i].entryBarTime;
+            for(int j = 0; j < FEATURE_VECTOR_SIZE; j++)
+                m_barrierBuffer[i].featureSnapshot[j] = loaded.m_barrierBuffer[i].featureSnapshot[j];
+            for(int j = 0; j < ML_INPUT; j++)
+                m_barrierBuffer[i].metaInput[j] = loaded.m_barrierBuffer[i].metaInput[j];
+        }
+        m_lastLoadStatus = loaded.m_lastLoadStatus;
+    }
+
+    void ResetModelState()
+    {
+        m_labeledSinceCheckpoint = 0;
+        m_epoch = 0;
+        m_lastLoss = 0.0;
+        m_trainingSteps = 0;
+        m_checkpointWrites = 0;
+        m_totalObservations = 0;
+        m_tradeLinkedLabels = 0;
+        m_resolvedLabelCount = 0;
+        m_lastCheckpointTimestamp = 0;
+        m_featureCount = 0;
+        m_normalizationReady = false;
+        m_trainHead = 0;
+        m_trainCount = 0;
+        m_barrierHead = 0;
+        m_barrierCount = 0;
+        ArrayInitialize(m_featureMean, 0.0);
+        ArrayInitialize(m_featureM2, 0.0);
+        InitOptimizer();
+        InitWeights();
+        for(int i = 0; i < NN_MAX_TRAINING_EXAMPLES; i++)
+            m_trainingBuffer[i].Reset();
+        for(int i = 0; i < NN_MAX_PERSISTED_SAMPLES; i++)
+            m_barrierBuffer[i].Reset();
+    }
+
+    bool LoadCheckpointFromFile(const string checkpointFile)
+    {
+        if(!FileIsExist(checkpointFile, FILE_COMMON))
             return false;
 
-        int fh = FileOpen(primaryFile, FILE_READ | FILE_BIN | FILE_COMMON);
+        int fh = FileOpen(checkpointFile, FILE_READ | FILE_BIN | FILE_COMMON);
         if(fh == INVALID_HANDLE)
             return false;
 
@@ -1506,8 +1680,15 @@ private:
             return false;
         }
 
+        int persistedTrainCount = FileReadInteger(fh);
+        if(persistedTrainCount < 0 || persistedTrainCount > NN_MAX_TRAINING_EXAMPLES)
+        {
+            FileClose(fh);
+            m_lastLoadStatus = "INVALID_TRAIN_COUNT";
+            return false;
+        }
         m_trainHead = 0;
-        m_trainCount = MathMin(FileReadInteger(fh), NN_MAX_TRAINING_EXAMPLES);
+        m_trainCount = persistedTrainCount;
         for(int i = 0; i < NN_MAX_TRAINING_EXAMPLES; i++)
             m_trainingBuffer[i].Reset();
         for(int i = 0; i < m_trainCount; i++)
@@ -1524,7 +1705,14 @@ private:
         }
         m_trainHead = m_trainCount % NN_MAX_TRAINING_EXAMPLES;
 
-        m_barrierCount = MathMin(FileReadInteger(fh), NN_MAX_PERSISTED_SAMPLES);
+        int persistedBarrierCount = FileReadInteger(fh);
+        if(persistedBarrierCount < 0 || persistedBarrierCount > NN_MAX_PERSISTED_SAMPLES)
+        {
+            FileClose(fh);
+            m_lastLoadStatus = "INVALID_BARRIER_COUNT";
+            return false;
+        }
+        m_barrierCount = persistedBarrierCount;
         m_barrierHead = m_barrierCount;
         for(int i = 0; i < NN_MAX_PERSISTED_SAMPLES; i++)
             m_barrierBuffer[i].Reset();
@@ -1546,6 +1734,14 @@ private:
                 m_barrierBuffer[i].featureSnapshot[j] = FileReadDouble(fh);
             for(int j = 0; j < ML_INPUT; j++)
                 m_barrierBuffer[i].metaInput[j] = FileReadDouble(fh);
+        }
+
+        long footerStart = (long)FileTell(fh);
+        if((ulong)footerStart + (ulong)sizeof(long) != FileSize(fh))
+        {
+            FileClose(fh);
+            m_lastLoadStatus = "REJECTED_TRUNCATED_CHECKSUM";
+            return false;
         }
 
         ulong storedChecksum = (ulong)FileReadLong(fh);
@@ -1590,8 +1786,9 @@ public:
         s_initSeq++;
         m_randomState = (uint)(1000003 + s_initSeq * 7919);
         m_initialized = false;
-        m_enableOnlineTraining = true;
-        m_enableSelfLabeling = true;
+        m_enableOnlineTraining = false;
+        m_enableWeightMutation = false;
+        m_enableSelfLabeling = false;
         m_sampleIntervalSec = AI_DEFAULT_SAMPLE_INTERVAL_SEC;
         m_checkpointEveryLabeled = AI_DEFAULT_CHECKPOINT_EVERY;
         m_labeledSinceCheckpoint = 0;
@@ -1689,6 +1886,7 @@ public:
         m_initialized = true;
         if(!LoadCheckpoint())
         {
+            ResetModelState();
             m_lastLoadStatus = "COLD_START";
             SaveCheckpointAtomic(true);
         }
@@ -1715,9 +1913,7 @@ public:
 
     void SetWeightMutationEnabled(const bool enabled)
     {
-        // Deprecated: retained for backward compatibility only.
-        if(!enabled)
-            PrintFormat("[NEURAL-NET] Weight mutation gate deprecated; AdamW training remains governed by resolved label readiness | Symbol=%s", m_symbol);
+        m_enableWeightMutation = enabled;
     }
 
     void ConfigureOnlineLearning(const bool enablePseudoLabeling,
@@ -1762,6 +1958,24 @@ public:
     int GetAssetClass() const { return m_assetClassId; }
     double GetBarrierK() const { return m_barrierK; }
     int GetBarrierVertBars() const { return m_barrierVertBars; }
+    int GetTradeLinkedLabels() const { return m_tradeLinkedLabels; }
+    bool GetNormalizationReady() const { return m_normalizationReady; }
+    int GetFeatureCount() const { return (int)m_featureCount; }
+    double GetConformalAlpha() const { return m_conformal.GetAlpha(); }
+    bool IsInferenceInitialized() const { return m_initialized; }
+
+    void GetMetaLabelerTelemetry(int &inputFeatures, int &cooldown, int &earlyStop,
+                                 double &winRate, double &avgConfidence, int &samplesSince,
+                                 int &outcomeCount) const
+    {
+        inputFeatures = AI_MLP_INPUT;
+        cooldown = m_metaLabeler.GetTrainCooldown();
+        earlyStop = m_metaLabeler.GetEarlyStoppingPatience();
+        winRate = m_metaLabeler.GetRecentWinRate();
+        avgConfidence = m_metaLabeler.GetRecentAvgConfidence();
+        samplesSince = m_metaLabeler.GetSamplesSinceLastTrain();
+        outcomeCount = m_metaLabeler.GetRecentOutcomeCount();
+    }
 
     // Expose regime probabilities for dashboard
     void GetRegimeProbs(double &out[])
@@ -1783,7 +1997,7 @@ public:
 
     bool IsTraining() const
     {
-        return (m_enableOnlineTraining && m_initialized);
+        return (m_enableOnlineTraining && m_enableWeightMutation && m_initialized);
     }
 
     int GetTrainingSteps() const
@@ -1799,6 +2013,13 @@ public:
     string GetLastLoadStatus() const
     {
         return m_lastLoadStatus;
+    }
+
+    bool GetCachedNeuralSignal(ENUM_TRADE_SIGNAL &signal, double &confidence) const
+    {
+        signal = m_hasCachedSignal ? m_cachedSignal : TRADE_SIGNAL_NONE;
+        confidence = m_hasCachedSignal ? m_cachedConfidence : 0.0;
+        return m_hasCachedSignal;
     }
 
     ENUM_TRADE_SIGNAL GetNeuralSignalCached(double &confidence)
@@ -1963,6 +2184,8 @@ public:
     void TrainNetwork()
     {
         if(!m_enableOnlineTraining)
+            return;
+        if(!m_enableWeightMutation)
             return;
         if(m_resolvedLabelCount < AI_MIN_RESOLVED_LABELS || m_trainCount < AI_MIN_RESOLVED_LABELS)
             return;

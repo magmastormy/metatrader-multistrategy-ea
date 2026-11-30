@@ -72,13 +72,26 @@ class CpcvLabelIntervalTests(unittest.TestCase):
         self.assertLess(max(timestamps[fit_idx]), min(timestamps[validation_idx]))
         self.assertTrue(np.all(label_ends[fit_idx] < min(timestamps[validation_idx])))
 
-    def test_fold_scaler_fits_only_cpcv_fit_rows(self):
-        features = np.array([[[0.0]], [[2.0]], [[1000.0]]], dtype=np.float32)
-        scaler = fit_fold_feature_scaler(features, np.array([0, 1]))
+    def test_fold_scaler_matches_deployment_per_feature_scaling(self):
+        features = np.array(
+            [
+                [[0.0, 10.0], [2.0, 14.0], [4.0, 18.0]],
+                [[6.0, 22.0], [8.0, 26.0], [10.0, 30.0]],
+                [[1000.0, 100.0], [2000.0, 200.0], [3000.0, 300.0]],
+            ],
+            dtype=np.float32,
+        )
+        fit_idx = np.array([0, 1])
+        scaler = fit_fold_feature_scaler(features, fit_idx)
         transformed_test = transform_fold_features(features[[2]], scaler)
 
-        self.assertEqual(float(scaler.mean_[0]), 1.0)
-        self.assertGreater(float(transformed_test[0, 0, 0]), 100.0)
+        self.assertEqual(scaler.n_features_in_, 2)
+        expected_mean = features[fit_idx].mean(axis=(0, 1))
+        expected_scale = features[fit_idx].std(axis=(0, 1))
+        np.testing.assert_allclose(scaler.mean_, expected_mean)
+        np.testing.assert_allclose(scaler.scale_, expected_scale)
+        expected_test = (features[[2]] - expected_mean) / expected_scale
+        np.testing.assert_allclose(transformed_test, expected_test, rtol=1e-5, atol=1e-5)
 
     def test_run_cpcv_applies_each_fold_scaler_to_test_features(self):
         features = np.arange(18, dtype=np.float32).reshape(9, 1, 2) * 100.0

@@ -58,7 +58,7 @@ bool CStrategyRegistryState::RegisterStrategy(IStrategy* strategy, const string 
         CStrategyRegistry* strategyRegistry = m_src.GetStrategyRegistryConst();
         if(strategyRegistry != NULL)
         {
-            if(!strategyRegistry.IsStrategyActive(name))
+            if(!strategyRegistry.IsStrategyEligible(name))
             {
                 PrintFormat("[ENTERPRISE] Strategy %s disabled by registry (mode filter or not registered)", name);
                 enabled = false;
@@ -89,8 +89,11 @@ bool CStrategyRegistryState::RegisterStrategy(IStrategy* strategy, const string 
     // AI init after factory creation so adapters see symbol/timeframe/risk context
     if(!strategy.InitializeAI(m_src.GetManagedSymbol(), resolvedTf, m_src.GetUnifiedRiskManagerConst()))
     {
-        Print("[EnterpriseStrategyManager] WARNING: Strategy ", name, " AI initialization failed. Continuing with base initialization.");
-        // Non-fatal: some adapters degrade to non-AI behaviour
+        Print("[EnterpriseStrategyManager] WARNING: Strategy ", name, " AI initialization failed. Skipping registration.");
+        if(strategyRegistry != NULL)
+            strategyRegistry.MarkRegistered(name, false, "AI initialization failed");
+        delete strategy;
+        return false;
     }
 
     // a strategy that did not take the risk manager injection would bypass risk gating
@@ -107,6 +110,12 @@ bool CStrategyRegistryState::RegisterStrategy(IStrategy* strategy, const string 
     // Entry append and count bump stay in the manager behind AppendRegisteredStrategyEntry.
     m_src.AppendRegisteredStrategyEntry(strategy, name, enabled, weight, tier, resolvedTf,
                                         role, cluster, liveVotingEnabled);
+    if(strategyRegistry != NULL)
+    {
+        strategyRegistry.MarkRegistered(name, true);
+        strategyRegistry.MarkInitialized(name, true);
+        strategyRegistry.MarkHealthy(name, strategy.IsStrategyHealthy());
+    }
 
     Print("[EnterpriseStrategyManager] Registered strategy: ", name,
           " | Enabled: ", enabled, " | Tier: ", (int)tier, " | Weight: ", weight,

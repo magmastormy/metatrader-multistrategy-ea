@@ -3,7 +3,7 @@
 Every number in this file comes from a Strategy Tester run that was executed, not estimated. The purpose is the
 one thing a changelog cannot give you: **which change was tested, what it moved, and what that means.** Each
 batch below has the same shape — what was asked, what was run, the numbers, the conclusion — and each entry
-states whether the change shipped, was rejected, or is still open.
+states whether the change shipped, was rejected, or is still open. These are historical measurements of the universes named in each batch, not results for the current 13-symbol default.
 
 To keep the file honest, the method comes first, because a number is only worth what its measurement is worth.
 
@@ -1413,3 +1413,62 @@ commission field, so only a real-commission account can settle it.
 resolver (they are strategy-layer constants), and the third - looser ATR-proportional trailing - loses 8.36 pp
 on the one window it was given.
 
+
+## Batch 300i - the edited tree, cold, on six windows: the reference book holds, the expanded default does not
+
+**What was asked.** After a large uncommitted edit (143 files, +12,611/-17,676: async execution ownership,
+dashboard auth, native70 exporter, optional-AI hardening, and a default universe widened from 2 to 13 symbols),
+run another set of cold backtests - nothing tuned, no main-code change.
+
+**What was run.** `sync_files.ps1` then `sync_and_compile.ps1 -All` (0 errors / 0 warnings, eight programs).
+Then six cold windows under `terminal64 /config:<ini>`, `Model=1`, deposit 10,000, 1:100, quorum profile 1,
+risk 1.0/6.0/18.0, lot floor 3.0, no lot-to-symbol-budget scaling, the eight stop-geometry switches explicitly 0,
+and all four tester state files deleted before every run. Two books: the Crash+Boom reference book on four
+factory windows, and the new 13-symbol EA default on two of them.
+
+**The reference book (Crash 1000 + Boom 1000).**
+
+| window | result | balance | fills | pre-edit build | delta |
+|---|---|---|---|---|---|
+| 08.01 -> 08.07 | +22.999% | 12,299.89 | 238 | +21.100% / 193 | +1.90 pp |
+| 09.01 -> 09.07 | +22.109% | 12,210.87 | 218 | +9.770% / 194 | +12.34 pp |
+| 09.22 -> 09.28 | +25.303% | 12,530.28 | 234 | +39.266% / 194 | -13.96 pp |
+| 10.13 -> 10.19 | +14.650% | 11,464.99 | 216 | +20.793% / 201 | -6.14 pp |
+| mean | +21.265% | - | 226.5 | +22.732% | -1.47 pp |
+
+**The new 13-symbol default.**
+
+| window | result | balance | fills |
+|---|---|---|---|
+| 08.01 -> 08.07 | +1.008% | 10,100.79 | 294 |
+| 09.22 -> 09.28 | -3.557% | 9,644.34 | 292 |
+
+**What moved and why.**
+
+1. **The edits did not break the shipped path; they compressed it.** Mean fell 1.47 pp, but stdev fell from
+   12.22 pp to 4.61 pp: the +39.266% window became +25.303% and the +9.770% window became +22.109%.
+   Fills rose ~20%. Boom is now a co-payer in every window (+1,282.74 / +1,131.37 / +923.51 / +1,122.89)
+   against Crash's +1,017.15 / +1,398.91 / +1,287.36 / +342.10. No window lost, lowest sampled balance 9,949.16.
+2. **The 13-symbol default is measurably worse than the two-symbol book.** Same windows: -22.0 pp and -28.9 pp,
+   a mean 25.5 pp per window, and one of the two windows is negative outright. Only Crash and Boom paid;
+   the six added synthetic rows contributed -562.06 USD over 183 fills and -705.63 USD over 171 fills.
+   The worst row is Volatility 75 Index (-401.10 on 64 fills in the 09.22 window) - the tester's own chart symbol.
+3. **The five FX legs never traded at all.** Zero FX fills in both windows, against 3,547 and 3,995
+   `[POST-CONSENSUS-FILTER] | filter=ofi_readiness | VETO | enabled OFI engine is not warmed up` lines.
+   The gate (`PostConsensusValidator.mqh:352`) reads `COrderFlowImbalanceEngine::IsWarmedUp()`, and that counter
+   is only incremented by the polled microstructure feed in `OrchestratorMathEngineHub.mqh:334-368`, which drops
+   any symbol whose tick is stale or unchanged since the last poll. FX never warms there, so FX is unreachable
+   by construction - not a risk setting, not a spread setting.
+4. **The lot floor is doing the sizing on the new symbols.** `[RISK-LOT-FLOOR]` fired 1,057 and 1,134 times,
+   with Jump 10 Index alone at 834 and 853. A row whose risk-derived size sits under the 3.0 floor every entry
+   trades floor size, so its measured P&L is not a risk-scaled P&L.
+
+**Verdict.** The reference book stays shippable: nothing regressed beyond noise on three of four windows, and
+09.22's -13.96 pp is the one open regression. The expanded default does not ship - it dilutes the two edges
+with six negative rows and five unreachable FX pairs. Revert the default universe to Crash + Boom, keep the
+rest of the edit set, and only re-widen after each added row has its own positive paired-window evidence.
+
+**Harness corrections.** The agent log is no longer truncated per run (run 4's copy held all three earlier
+segments, 1.12 GB), so parse the last run only. Wall clock is now 32.7-48.1 min per 7-day window versus 19-36
+before, and the terminal's own GBPJPY,H1 chart instance trades live in the same terminal while the tester runs -
+those `Trades` lines are demo fills, not backtest fills.

@@ -171,5 +171,5 @@ export default function NeuralNetViz({
     return () => cancelAnimationFrame(animRef.current);
   }, [width, height, layers, confidence, signal, training, regime, theme]);
 
-  return <canvas ref={canvasRef} style={{ width, height }} className="rounded-lg" />;
+  return <canvas ref={canvasRef} style={{ width: '100%', maxWidth: width, height: 'auto' }} className="rounded-lg" />;
 }

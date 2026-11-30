@@ -1084,7 +1084,7 @@ bool CRiskValidationPipeline::ValidateRiskLimits(const STradeValidationRequest &
 
     double tradeRisk = m_host.CalculateTradeRisk(request.symbol, request.lotSize, request.stopLossPips);
     
-    if(tradeRisk <= 0)
+    if(!MathIsValidNumber(tradeRisk) || tradeRisk <= 0)
     {
         message = "Unable to calculate trade risk";
         return false;
@@ -1093,7 +1093,7 @@ bool CRiskValidationPipeline::ValidateRiskLimits(const STradeValidationRequest &
     // riskPercent is currency risk as a 0-100 percent of CRiskMath::GetRiskDenominator = min(balance, equity).
     double riskDenominator = CRiskMath::GetRiskDenominator();
     
-    if(riskDenominator <= 0.0)
+    if(!MathIsValidNumber(riskDenominator) || riskDenominator <= 0.0)
     {
         message = "Invalid account risk denominator";
         return false;
@@ -1101,9 +1101,16 @@ bool CRiskValidationPipeline::ValidateRiskLimits(const STradeValidationRequest &
     
     riskPercent = (tradeRisk / riskDenominator) * 100.0;  // fraction -> 0-100 % scale
     
-    if(riskPercent > m_config.maxRiskPerTradePercent)
+    double maxRiskPerTrade = m_host.GetEffectiveRiskPerTrade(request.symbol);
+    if(!MathIsValidNumber(maxRiskPerTrade) || maxRiskPerTrade <= 0.0)
     {
-        message = StringFormat("Risk %.2f%% exceeds maximum %.2f%%", riskPercent, m_config.maxRiskPerTradePercent);
+        message = "Invalid effective per-trade risk limit";
+        return false;
+    }
+
+    if(!MathIsValidNumber(riskPercent) || riskPercent > maxRiskPerTrade)
+    {
+        message = StringFormat("Risk %.2f%% exceeds maximum %.2f%%", riskPercent, maxRiskPerTrade);
         return false;
     }
     
@@ -1442,10 +1449,9 @@ bool CRiskValidationPipeline::ValidateMarginRequirements(const STradeValidationR
         message = StringFormat("Broker margin check failed for %s: %s", request.symbol, marginCheck.comment);
         return false;
     }
-    if(!MathIsValidNumber(marginCheck.margin) || marginCheck.margin < 0.0 ||
-       !MathIsValidNumber(marginCheck.margin_free) || marginCheck.margin_free < 0.0 ||
-       !MathIsValidNumber(marginCheck.margin_level) || marginCheck.margin_level < 0.0 ||
-       (marginCheck.margin > 0.0 && marginCheck.margin_level <= 0.0))
+    if(!MathIsValidNumber(marginCheck.margin) || marginCheck.margin <= 0.0 ||
+       !MathIsValidNumber(marginCheck.margin_free) || marginCheck.margin_free <= 0.0 ||
+       !MathIsValidNumber(marginCheck.margin_level) || marginCheck.margin_level <= 0.0)
     {
         message = StringFormat("Broker returned an invalid margin projection for %s", request.symbol);
         return false;

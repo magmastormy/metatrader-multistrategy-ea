@@ -22,7 +22,6 @@ public:
 
    static string     BuildAccountJson();
    static string     BuildPositionsJson();
-   static string     BuildScalpJson();
 };
 
 string CDashBridgePanels::BuildAccountJson()
@@ -69,11 +68,6 @@ string CDashBridgePanels::BuildPositionsJson()
    return json;
 }
 
-string CDashBridgePanels::BuildScalpJson()
-{
-   return "\"scalp\":{\"available\":false}";
-}
-
 string CDashBridgePanels::BuildStateJson(const CDashBridgeProtocol &protocolData,
                                          const CDashBridgeHealth &healthData)
 {
@@ -89,18 +83,18 @@ string CDashBridgePanels::BuildStateJson(const CDashBridgeProtocol &protocolData
 
    json += protocolData.BuildPerformanceJson() + ",";
 
-   json += CDashBridgeProtocol::BuildConsensusJson() + ",";
+   json += protocolData.BuildConsensusJson() + ",";
 
    json += protocolData.BuildAIJson() + ",";
 
-   json += CDashBridgeProtocol::BuildStrategiesJson() + ",";
+   json += protocolData.BuildStrategiesJson() + ",";
 
-   json += BuildScalpJson() + ",";
+   json += protocolData.BuildScalpJson() + ",";
 
    // Heartbeat carries the live counters supplied by SetHeartbeatCounters.
    json += healthData.BuildHeartbeatJson() + ",";
 
-   json += "\"execution_mode\":\"LIVE_SEND\",";
+   json += protocolData.BuildExecutionModeJson() + ",";
 
    json += protocolData.BuildPythonBridgeJson();
 

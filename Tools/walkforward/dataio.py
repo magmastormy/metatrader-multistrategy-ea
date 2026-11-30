@@ -1,48 +1,63 @@
-"""
-dataio.py - Load price + signal data for the walk-forward engine.
+"""Load and validate price plus signal data for the walk-forward engine.
 
-Two input shapes are supported:
-
-1) Plain OHLCV + signal columns (what sample_data.py produces):
-       time,open,high,low,close,spread,atr,
-       <Name>_signal,<Name>_confidence, ...
-
-   `load_ohlc_signals` returns: a dict with 'opens/highs/lows/closes/spread/atr'
-   (parallel lists) and 'strategies' -> {name: (signal_list, conf_list)}. The
-   time column is optional.
-
-2) The full TrainingDataExporter.mq5 CSV (many feature/regime columns + one
-   *_signal / *_confidence pair per exported strategy). `load_exporter_csv`
-   auto-detects the signal/confidence columns by suffix and derives OHLCV from
-   the canonical columns, computing ATR from OHLC if not present. This lets you
-   run the EXACT signals your live EA produced against history - the real gate.
-
-All prices are parsed as float; signal as int; confidence as float.
+Supports plain OHLCV CSVs and TrainingDataExporter.mq5 CSVs. Exporter files may
+contain multiple symbols, which are kept separate to prevent cross-symbol trades.
 """
 
 import csv
+import math
 
 
-def _to_float(x):
+def _to_float(value):
     try:
-        return float(x)
-    except (ValueError, TypeError):
-        return 0.0
+        number = float(value)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"invalid numeric value: {value!r}") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"non-finite numeric value: {value!r}")
+    return number
 
 
-def _to_int(x):
-    try:
-        return int(float(x))
-    except (ValueError, TypeError):
-        return 0
+def _to_int(value):
+    number = _to_float(value)
+    if not number.is_integer() or number not in (-1, 0, 1):
+        raise ValueError(f"signal must be -1, 0, or 1: {value!r}")
+    return int(number)
+
+
+def _validated_data(opens, highs, lows, closes, spread, atr, strategies):
+    lengths = {len(values) for values in (opens, highs, lows, closes, spread, atr)}
+    if len(lengths) != 1 or not opens:
+        raise ValueError("market-data columns must be non-empty and equal length")
+    for index, (opening, high, low, close, spread_value, atr_value) in enumerate(
+        zip(opens, highs, lows, closes, spread, atr)
+    ):
+        if min(opening, high, low, close) <= 0:
+            raise ValueError(f"row {index}: prices must be positive")
+        if not (low <= opening <= high and low <= close <= high):
+            raise ValueError(f"row {index}: inconsistent OHLC bounds")
+        if spread_value < 0 or atr_value < 0:
+            raise ValueError(f"row {index}: spread and ATR must be non-negative")
+    for name, (signals, confidences) in strategies.items():
+        if len(signals) != len(closes) or len(confidences) != len(closes):
+            raise ValueError(f"{name}: signal/confidence columns do not match price bars")
+        if any(confidence < 0 or confidence > 1 for confidence in confidences):
+            raise ValueError(f"{name}: confidence must be between 0 and 1")
+    return {
+        "opens": opens, "highs": highs, "lows": lows,
+        "closes": closes, "spread": spread, "atr": atr,
+        "strategies": strategies,
+    }
 
 
 def load_ohlc_signals(path):
     """Load a plain OHLCV + *_signal/*_confidence CSV."""
     opens, highs, lows, closes, spread, atr = [], [], [], [], [], []
-    strat = {}  # name -> [signal_list, conf_list]
-    with open(path, "r", newline="") as f:
-        reader = csv.DictReader(f)
+    strategies = {}
+    with open(path, "r", newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        if not {"open", "high", "low", "close"}.issubset(reader.fieldnames or []):
+            raise ValueError("CSV missing required OHLC columns")
         for row in reader:
             opens.append(_to_float(row.get("open")))
             highs.append(_to_float(row.get("high")))
@@ -50,142 +65,100 @@ def load_ohlc_signals(path):
             closes.append(_to_float(row.get("close")))
             spread.append(_to_float(row.get("spread", 0.0)))
             atr.append(_to_float(row.get("atr", 0.0)))
-            for k, v in row.items():
-                if k.endswith("_signal"):
-                    name = k[: -len("_signal")]
-                    if name not in strat:
-                        strat[name] = [[], []]
-                    strat[name][0].append(_to_int(v))
-                elif k.endswith("_confidence"):
-                    name = k[: -len("_confidence")]
-                    if name not in strat:
-                        strat[name] = [[], []]
-                    strat[name][1].append(_to_float(v))
-    return {
-        "opens": opens, "highs": highs, "lows": lows,
-        "closes": closes, "spread": spread, "atr": atr,
-        "strategies": strat,
-    }
+            for column, value in row.items():
+                if column.endswith("_signal"):
+                    name = column[:-len("_signal")]
+                    strategies.setdefault(name, [[], []])[0].append(_to_int(value))
+                elif column.endswith("_confidence"):
+                    name = column[:-len("_confidence")]
+                    strategies.setdefault(name, [[], []])[1].append(_to_float(value))
+    return _validated_data(opens, highs, lows, closes, spread, atr, strategies)
 
 
 def load_exporter_csv(path):
-    """
-    Load a TrainingDataExporter.mq5 CSV. Derives OHLCV from canonical columns and
-    extracts every *_signal / *_confidence column pair as a strategy. ATR is
-    computed from OHLC when absent.
-    """
-    opens, highs, lows, closes, spread = [], [], [], [], []
-    strat = {}
-    ohlc_present = True
-    with open(path, "r", newline="") as f:
-        reader = csv.DictReader(f)
+    """Load one exporter symbol, deriving ATR from OHLC when absent."""
+    opens, highs, lows, closes, spread, atr = [], [], [], [], [], []
+    strategies = {}
+    with open(path, "r", newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
         fields = reader.fieldnames or []
-        # detect ATR column if present
-        atr_col = next((c for c in fields if c.lower().startswith("atr")), None)
+        if not {"open", "high", "low", "close"}.issubset(fields):
+            raise ValueError("Exporter CSV missing OHLC columns; expected open/high/low/close")
+        atr_column = next((column for column in fields if column.lower().startswith("atr")), None)
         for row in reader:
-            if not all(k in row for k in ("open", "high", "low", "close")):
-                ohlc_present = False
-                break
             opens.append(_to_float(row["open"]))
             highs.append(_to_float(row["high"]))
             lows.append(_to_float(row["low"]))
             closes.append(_to_float(row["close"]))
             spread.append(_to_float(row.get("spread", 0.0)))
-            for k, v in row.items():
-                if k.endswith("_signal"):
-                    name = k[: -len("_signal")]
-                    strat.setdefault(name, [[], []])
-                    strat[name][0].append(_to_int(v))
-                elif k.endswith("_confidence"):
-                    name = k[: -len("_confidence")]
-                    strat.setdefault(name, [[], []])
-                    strat[name][1].append(_to_float(v))
-    if not ohlc_present:
-        raise ValueError("Exporter CSV missing OHLC columns; expected open/high/low/close")
-    atr = []
-    if atr_col:
-        with open(path, "r", newline="") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                atr.append(_to_float(row.get(atr_col, 0.0)))
-    else:
+            if atr_column:
+                atr.append(_to_float(row[atr_column]))
+            for column, value in row.items():
+                if column.endswith("_signal"):
+                    name = column[:-len("_signal")]
+                    strategies.setdefault(name, [[], []])[0].append(_to_int(value))
+                elif column.endswith("_confidence"):
+                    name = column[:-len("_confidence")]
+                    strategies.setdefault(name, [[], []])[1].append(_to_float(value))
+    if atr_column is None:
         from simulator import compute_atr
         atr = compute_atr(highs, lows, closes, 14)
-    return {
-        "opens": opens, "highs": highs, "lows": lows,
-        "closes": closes, "spread": spread, "atr": atr,
-        "strategies": strat,
-    }
+    return _validated_data(opens, highs, lows, closes, spread, atr, strategies)
 
 
 def load_exporter_csv_by_symbol(path):
-    """
-    Load a multi-symbol TrainingDataExporter.mq5 CSV and split it into one
-    data dict PER SYMBOL (grouped by the `symbol` column). This is required
-    because the exporter concatenates all symbols into one file; running a
-    single continuous walk-forward over the concatenation would simulate
-    trades ACROSS symbol boundaries (buy EURUSD close -> sell GBPUSD open),
-    which is nonsense. Returns {symbol: <same dict as load_exporter_csv>}.
-    """
-    from simulator import compute_atr
-
-    groups = {}  # sym -> raw accumulators
-    atr_col = None
-    with open(path, "r", newline="") as f:
-        reader = csv.DictReader(f)
+    """Split an exporter CSV into independently simulated symbol datasets."""
+    groups = {}
+    with open(path, "r", newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
         fields = reader.fieldnames or []
-        atr_col = next((c for c in fields if c.lower().startswith("atr")), None)
+        if "symbol" not in fields:
+            raise ValueError("Exporter CSV missing symbol column")
+        atr_column = next((column for column in fields if column.lower().startswith("atr")), None)
         for row in reader:
-            sym = (row.get("symbol") or "").strip()
-            if sym == "":
-                continue
-            g = groups.setdefault(sym, {
+            symbol = (row.get("symbol") or "").strip()
+            if not symbol:
+                raise ValueError("Exporter CSV contains an empty symbol")
+            group = groups.setdefault(symbol, {
                 "opens": [], "highs": [], "lows": [], "closes": [],
-                "spread": [], "atr": [], "strat": {},
+                "spread": [], "atr": [], "strategies": {},
             })
-            g["opens"].append(_to_float(row.get("open")))
-            g["highs"].append(_to_float(row.get("high")))
-            g["lows"].append(_to_float(row.get("low")))
-            g["closes"].append(_to_float(row.get("close")))
-            g["spread"].append(_to_float(row.get("spread", 0.0)))
-            if atr_col:
-                g["atr"].append(_to_float(row.get(atr_col, 0.0)))
-            for k, v in row.items():
-                if k.endswith("_signal"):
-                    name = k[: -len("_signal")]
-                    g["strat"].setdefault(name, [[], []])
-                    g["strat"][name][0].append(_to_int(v))
-                elif k.endswith("_confidence"):
-                    name = k[: -len("_confidence")]
-                    g["strat"].setdefault(name, [[], []])
-                    g["strat"][name][1].append(_to_float(v))
-
-    out = {}
-    for sym, g in groups.items():
-        atr = g["atr"] if atr_col else compute_atr(g["highs"], g["lows"], g["closes"], 14)
-        out[sym] = {
-            "opens": g["opens"], "highs": g["highs"], "lows": g["lows"],
-            "closes": g["closes"], "spread": g["spread"], "atr": atr,
-            "strategies": g["strat"],
-        }
-    return out
+            group["opens"].append(_to_float(row.get("open")))
+            group["highs"].append(_to_float(row.get("high")))
+            group["lows"].append(_to_float(row.get("low")))
+            group["closes"].append(_to_float(row.get("close")))
+            group["spread"].append(_to_float(row.get("spread", 0.0)))
+            if atr_column:
+                group["atr"].append(_to_float(row[atr_column]))
+            for column, value in row.items():
+                if column.endswith("_signal"):
+                    name = column[:-len("_signal")]
+                    group["strategies"].setdefault(name, [[], []])[0].append(_to_int(value))
+                elif column.endswith("_confidence"):
+                    name = column[:-len("_confidence")]
+                    group["strategies"].setdefault(name, [[], []])[1].append(_to_float(value))
+    output = {}
+    for symbol, group in groups.items():
+        atr = group["atr"]
+        if atr_column is None:
+            from simulator import compute_atr
+            atr = compute_atr(group["highs"], group["lows"], group["closes"], 14)
+        output[symbol] = _validated_data(
+            group["opens"], group["highs"], group["lows"], group["closes"],
+            group["spread"], atr, group["strategies"],
+        )
+    return output
 
 
 def estimate_cost_bps(spread_list, close_list):
-    """
-    Estimate round-turn cost in basis points from a symbol's per-bar spread
-    (in points) and close prices, mirroring the MQL5 tester's
-    `SYMBOL_SPREAD * SYMBOL_POINT * 2 / bid` formula. Point size is inferred
-    from the decimal precision of the close price (no external symbol table
-    needed). Returns a round-turn bps value.
-    """
+    """Estimate round-turn basis-point cost from per-bar spread in points."""
     if not close_list:
         return 1.5
-    s = repr(close_list[0])
-    dec = len(s.split(".")[1]) if "." in s else 0
-    point = 10.0 ** (-dec)
-    m_spread = sum(spread_list) / len(spread_list)
-    m_close = sum(close_list) / len(close_list)
-    if m_close <= 0:
+    representation = repr(close_list[0])
+    decimals = len(representation.split(".")[1]) if "." in representation else 0
+    point = 10.0 ** (-decimals)
+    mean_spread = sum(spread_list) / len(spread_list)
+    mean_close = sum(close_list) / len(close_list)
+    if mean_close <= 0:
         return 1.5
-    return m_spread * point * 2.0 / m_close * 1e4
+    return mean_spread * point * 2.0 / mean_close * 1e4

@@ -25,15 +25,22 @@ class CFastScalpEntry
 {
 public:
 // Pre-signal entry gates: cooldown, max positions, risk budget
+   static bool CooldownElapsed(const SScalpConfig &config, const datetime lastScalpTime)
+   {
+      if(lastScalpTime <= 0)
+         return true;
+      datetime now = TimeCurrent();
+      ulong elapsedMs = (ulong)((now - lastScalpTime) * 1000);
+      return elapsedMs >= (ulong)config.scalpCooldownMs;
+   }
+
    static bool PassesEntryGates(const SScalpConfig &config,
                                 datetime lastScalpTime,
                                 double usedScalpRiskPct,
                                 double candidateRiskPct,
                                 const long expectedMagic)
    {
-      datetime now = TimeCurrent();
-      ulong elapsedMs = (ulong)((now - lastScalpTime) * 1000);
-      if(lastScalpTime > 0 && elapsedMs < (ulong)config.scalpCooldownMs)
+      if(!CooldownElapsed(config, lastScalpTime))
          return false;
 
       int scalpCount = CFastScalpPositionTracker::CountScalpPositions(expectedMagic);
@@ -54,8 +61,10 @@ public:
                                      double confidence,
                                      double &lotSize,
                                      const SScalpConfig &config,
-                                     CUnifiedRiskManager* riskManager)
+                                     CUnifiedRiskManager* riskManager,
+                                     SValidationResult &riskResult)
    {
+      riskResult = SValidationResult();
       if(riskManager == NULL || !riskManager.IsInitialized())
       {
          PrintFormat("[SCALP-REJECTED] %s | reason=UnifiedRiskManager unavailable | confidence=%.2f", symbol, confidence);
@@ -78,6 +87,7 @@ public:
          request.requestTime     = TimeCurrent();
 
          SValidationResult result = riskManager.ValidateTradeRequest(request, "scalp");
+         riskResult = result;
          if(!result.approved)
          {
             PrintFormat("[SCALP-REJECTED] %s | reason=%s | confidence=%.2f",
@@ -125,15 +135,22 @@ public:
                        CAIAdapter* aiAdapter,
                        CFastScalpAsyncTracker &asyncTracker,
                        CFastScalpPositionTracker &positionTracker,
-                       datetime &lastScalpTime)
+                       datetime &lastScalpTime,
+                       SValidationResult &riskResult)
    {
        if(tradeManager == NULL || riskManager == NULL || !riskManager.IsInitialized())
          return false;
 
-       double riskPerTrade = riskManager.GetActiveRiskPerTradePercent();
-       if(!(riskPerTrade > 0.0) || riskPerTrade != riskPerTrade || riskPerTrade >= 1e308)
+       double riskPerTrade = riskResult.riskPercent;
+       string reservationOwnerTag = riskResult.virtualReservationOwnerTag;
+       if(!riskResult.approved ||
+          !(riskPerTrade > 0.0) || riskPerTrade != riskPerTrade || riskPerTrade >= 1e308 ||
+          reservationOwnerTag == "")
        {
-          PrintFormat("[SCALP-REJECTED] %s | invalid active risk reservation %.6f%%", symbol, riskPerTrade);
+          if(reservationOwnerTag != "")
+             riskManager.ReleaseVirtualPosition(reservationOwnerTag);
+          riskResult.virtualReservationOwnerTag = "";
+          PrintFormat("[SCALP-REJECTED] %s | approved risk reservation is incomplete", symbol);
           return false;
        }
 
@@ -147,13 +164,21 @@ public:
       // Refresh prices immediately before order submission
       double bid = 0.0, ask = 0.0;
       if(!CFastScalpFilters::RefreshScalpPrice(symbol, ask, bid))
+      {
+         riskManager.ReleaseVirtualPosition(reservationOwnerTag);
+         riskResult.virtualReservationOwnerTag = "";
          return false;
+      }
 
       double entryPrice = (orderType == ORDER_TYPE_BUY) ? ask : bid;
       int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
       double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
       if(point <= 0.0)
+      {
+         riskManager.ReleaseVirtualPosition(reservationOwnerTag);
+         riskResult.virtualReservationOwnerTag = "";
          return false;
+      }
 
       double sl = 0.0, tp = 0.0;
       if(orderType == ORDER_TYPE_BUY)
@@ -181,6 +206,8 @@ public:
 
       if(!asyncTracker.CanTrackNewOrder())
       {
+         riskManager.ReleaseVirtualPosition(reservationOwnerTag);
+         riskResult.virtualReservationOwnerTag = "";
          PrintFormat("[SCALP-REJECTED] %s | unresolved-order tracker capacity reached", symbol);
          return false;
       }
@@ -194,9 +221,15 @@ public:
          ulong magic = (ulong)((long)magicNumber + MAGIC_ENGINE_FAST_SCALP);
          bool sent = tradeManager.SendTradeAsync(orderType, symbol, lotSize,
                                                   entryPrice, sl, tp,
-                                                  magic, 5000, riskPerTrade);
+                                                  magic, 5000, riskPerTrade, reservationOwnerTag);
          if(!sent)
          {
+            if(!tradeManager.WasLastSubmissionAttempted() &&
+               !tradeManager.HasAsyncReservationOwner(reservationOwnerTag))
+            {
+               riskManager.ReleaseVirtualPosition(reservationOwnerTag);
+               riskResult.virtualReservationOwnerTag = "";
+            }
             PrintFormat("[SCALP-ASYNC-FAILED] %s | %s | lot=%.2f",
                         symbol,
                         signal == TRADE_SIGNAL_BUY ? "BUY" : "SELL",
@@ -210,7 +243,9 @@ public:
          ulong orderTicket = lastPendingIdx >= 0 ? tradeManager.GetPendingAsyncTicket(lastPendingIdx) : 0;
          bool tracked = asyncTracker.OnAsyncOrderSent(orderTicket,
                                                        symbol, direction, lotSize, entryPrice, sl, tp,
-                                                       riskPerTrade);
+                                                       riskPerTrade, TimeCurrent(),
+                                                       reservationOwnerTag);
+         riskResult.virtualReservationOwnerTag = "";
 
          lastScalpTime = TimeCurrent();
 
@@ -242,15 +277,24 @@ public:
                        (double)config.scalpSLPips,
                        (double)config.scalpTPPips,
                        comment,
-                       (uint)((long)magicNumber + MAGIC_ENGINE_FAST_SCALP));
+                       (uint)((long)magicNumber + MAGIC_ENGINE_FAST_SCALP),
+                       "SCALP|" + reservationOwnerTag,
+                       riskPerTrade,
+                       reservationOwnerTag);
+      STradeExecutionReceipt receipt;
+      tradeManager.GetLastExecutionReceipt(receipt);
+      if(!result && !tradeManager.WasLastSubmissionAttempted() &&
+         !tradeManager.HasAsyncReservationOwner(reservationOwnerTag))
+         riskManager.ReleaseVirtualPosition(reservationOwnerTag);
+      if(result || tradeManager.HasAsyncReservationOwner(reservationOwnerTag) ||
+         !tradeManager.WasLastSubmissionAttempted())
+         riskResult.virtualReservationOwnerTag = "";
 
       if(result)
       {
          lastScalpTime = TimeCurrent();
 
          // L10-015: Scale the unresolved reservation for any partial fill.
-         STradeExecutionReceipt receipt;
-         tradeManager.GetLastExecutionReceipt(receipt);
          double fillRatio = 1.0;
          if(receipt.partialFill && receipt.requestedVolume > 0.0)
          {
@@ -303,7 +347,9 @@ public:
          {
             int direction = (orderType == ORDER_TYPE_BUY) ? 1 : -1;
             bool tracked = asyncTracker.OnAsyncOrderSent(orderTicket, symbol, direction, lotSize,
-                                                          entryPrice, sl, tp, riskPerTrade);
+                                                          entryPrice, sl, tp, riskPerTrade,
+                                                          TimeCurrent(), reservationOwnerTag);
+            riskResult.virtualReservationOwnerTag = "";
             if(!tracked)
             {
                asyncTracker.MarkUntrackedRiskReservation(riskPerTrade, orderTicket, symbol, TimeCurrent());

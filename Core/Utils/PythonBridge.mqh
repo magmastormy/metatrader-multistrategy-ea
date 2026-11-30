@@ -33,7 +33,8 @@ public:
                                  int request_timeout_ms = 2000,
                                  int heartbeat_timeout_s = 30,
                                  int max_reconnect_attempts = 5,
-                                 int reconnect_backoff_ms = 2000);
+                                 int reconnect_backoff_ms = 2000,
+                                 const string authToken = "");
    void              Shutdown();
 
    bool              CheckHealth();
@@ -90,9 +91,11 @@ bool CPythonBridge::Initialize(const string &endpoint,
                                 int request_timeout_ms,
                                 int heartbeat_timeout_s,
                                 int max_reconnect_attempts,
-                                int reconnect_backoff_ms)
+                                int reconnect_backoff_ms,
+                                const string authToken)
 {
-   m_transport.Configure(endpoint, mode, request_timeout_ms);
+   if(!m_transport.Configure(endpoint, mode, request_timeout_ms, authToken))
+      return false;
    m_health.Configure(heartbeat_timeout_s, max_reconnect_attempts, reconnect_backoff_ms);
    return m_transport.CompleteInitialization();
 }

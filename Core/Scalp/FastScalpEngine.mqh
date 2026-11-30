@@ -67,6 +67,7 @@ private:
    datetime                  m_entryTimes[];
    SScalpConfig              m_entryConfig;           // geometry ShouldEnterScalp priced the candidate on
    string                    m_entryConfigSymbol;     // symbol that geometry belongs to
+   SValidationResult          m_entryRiskResult;
 
    datetime LastEntryTime(const string symbol)
    {
@@ -261,7 +262,7 @@ private:
                riskPct = 1e100;
          }
 
-         if(requests[i].ticket == 0 || requests[i].symbol == "" ||
+         if(requests[i].symbol == "" ||
             (requests[i].orderType != ORDER_TYPE_BUY && requests[i].orderType != ORDER_TYPE_SELL))
          {
             m_asyncTracker.MarkUntrackedRiskReservation(riskPct, requests[i].ticket,
@@ -278,7 +279,8 @@ private:
                                              requests[i].sl,
                                              requests[i].tp,
                                              riskPct,
-                                             requests[i].submitTime))
+                                             requests[i].submitTime,
+                                             requests[i].idempotencyKey))
             m_asyncTracker.MarkUntrackedRiskReservation(riskPct, requests[i].ticket,
                                                         requests[i].symbol, requests[i].submitTime);
       }
@@ -308,6 +310,12 @@ public:
 
    ~CFastScalpEngine()
    {
+      if(m_entryRiskResult.virtualReservationOwnerTag != "" &&
+         m_riskManager != NULL)
+         m_riskManager.ReleaseVirtualPosition(
+            m_entryRiskResult.virtualReservationOwnerTag
+         );
+      m_entryRiskResult = SValidationResult();
       m_posTracker.Reset();
    }
 
@@ -372,6 +380,8 @@ public:
 
    void SetAsyncMode(bool enabled) { m_asyncTracker.SetAsyncMode(enabled); }
 
+   void RestoreAsyncRiskReservationsNow() { RestoreAsyncRiskReservations(); }
+
    void SetMaxLatencyMs(uint maxMs) { m_asyncTracker.SetMaxLatencyMs(maxMs); }
 
    int GetPendingAsyncCount() const { return m_asyncTracker.Count(); }
@@ -419,12 +429,18 @@ public:
       confidence = 0.0;
       lotSize    = 0.0;
 
+      if(m_entryRiskResult.virtualReservationOwnerTag != "")
+      {
+         if(m_riskManager != NULL)
+            m_riskManager.ReleaseVirtualPosition(
+               m_entryRiskResult.virtualReservationOwnerTag
+            );
+         m_entryRiskResult = SValidationResult();
+      }
+      m_entryConfigSymbol = "";
+
       if(!m_initialized)
          return false;
-
-      // The tier can move the scalp budget after init, so it is re-read here rather than latched there.
-      if(m_riskTierManager != NULL)
-         m_config.scalpRiskPct = m_riskTierManager.GetScalpBudgetPct();
 
       if(m_riskManager == NULL || !m_riskManager.IsInitialized())
       {
@@ -433,25 +449,11 @@ public:
          return false;
       }
 
-      RestoreAsyncRiskReservations();
-      SyncScalpPositionTracking();
-      long expectedMagic = m_magicNumber + MAGIC_ENGINE_FAST_SCALP;
-      double unrepresentedRiskPct = m_asyncTracker.GetUnrepresentedRiskPct();
-      if(!m_riskBudget.Rebuild(expectedMagic, unrepresentedRiskPct))
+      if(!CFastScalpEntry::CooldownElapsed(m_config, m_lastScalpTime))
       {
          if(RefusalLogDue(symbol, 60))
-            PrintFormat("[SCALP-GATE] %s | entry refused | reason=broker exposure could not be priced", symbol);
-         return false;
-      }
-
-      double candidateRiskPct = m_riskManager.GetActiveRiskPerTradePercent();
-      if(!CFastScalpEntry::PassesEntryGates(m_config, m_lastScalpTime, m_riskBudget.Get(),
-                                            candidateRiskPct, m_magicNumber + MAGIC_ENGINE_FAST_SCALP))
-      {
-         if(RefusalLogDue(symbol, 60))
-            PrintFormat("[SCALP-GATE] %s | entry refused | usedRisk=%.2f%% of budget=%.2f%% | maxPos=%d | cooldownLeftMs=%d",
-                        symbol, m_riskBudget.Get(), m_config.scalpRiskPct, m_config.maxScalpPositions,
-                        m_lastScalpTime > 0 ? (m_config.scalpCooldownMs - (int)((TimeCurrent() - m_lastScalpTime) * 1000)) : 0);
+            PrintFormat("[SCALP-GATE] %s | entry refused | reason=cooldown | cooldownLeftMs=%d",
+                        symbol, m_lastScalpTime > 0 ? (m_config.scalpCooldownMs - (int)((TimeCurrent() - m_lastScalpTime) * 1000)) : 0);
          return false;
       }
 
@@ -461,6 +463,32 @@ public:
          return false;
       if(CountScalpPositionsOnSymbol(symbol) > 0)
          return false;
+
+      // The tier can move the scalp budget after init, so it is re-read here rather than latched there.
+      if(m_riskTierManager != NULL)
+         m_config.scalpRiskPct = m_riskTierManager.GetScalpBudgetPct();
+
+      // ProcessScalpFastPath synchronizes the tracker while managing positions before this scan.
+      RestoreAsyncRiskReservations();
+      long expectedMagic = m_magicNumber + MAGIC_ENGINE_FAST_SCALP;
+      double unrepresentedRiskPct = m_asyncTracker.GetUnrepresentedRiskPct();
+      if(!m_riskBudget.Rebuild(expectedMagic, unrepresentedRiskPct))
+      {
+         if(RefusalLogDue(symbol, 60))
+            PrintFormat("[SCALP-GATE] %s | entry refused | reason=broker exposure could not be priced", symbol);
+         return false;
+      }
+
+      double candidateRiskPct = m_riskManager.GetEffectiveRiskPerTrade(symbol);
+      if(!CFastScalpEntry::PassesEntryGates(m_config, m_lastScalpTime, m_riskBudget.Get(),
+                                            candidateRiskPct, m_magicNumber + MAGIC_ENGINE_FAST_SCALP))
+      {
+         if(RefusalLogDue(symbol, 60))
+            PrintFormat("[SCALP-GATE] %s | entry refused | usedRisk=%.2f%% of budget=%.2f%% | maxPos=%d | cooldownLeftMs=%d",
+                        symbol, m_riskBudget.Get(), m_config.scalpRiskPct, m_config.maxScalpPositions,
+                        m_lastScalpTime > 0 ? (m_config.scalpCooldownMs - (int)((TimeCurrent() - m_lastScalpTime) * 1000)) : 0);
+         return false;
+      }
 
       string gateReject = "";
       signal = EvaluateScalpSignal(symbol, gateReject);
@@ -486,9 +514,8 @@ public:
       m_entryConfig = cfg;
       m_entryConfigSymbol = symbol;
 
-      // Lot from CPositionSizer::CalculatePositionSize when it is initialised; otherwise the sizer is
-      // bypassed and the lot falls back to SYMBOL_VOLUME_MIN.
-      lotSize = CFastScalpSizing::ResolveBaseLotSize(symbol, cfg, confidence, m_positionSizer);
+      // Lot from the shared risk-capped sizer; missing sizing authority returns zero and refuses the signal.
+      lotSize = CFastScalpSizing::ResolveBaseLotSize(symbol, cfg, confidence, candidateRiskPct, m_positionSizer);
 
       if(lotSize <= 0.0)
       {
@@ -505,11 +532,21 @@ public:
 
       // The scalp path's only pre-trade gate; Execute validates the same lot it would have a second
       // time, and each approval reserves a virtual position until its TTL prunes it.
+      m_entryRiskResult = SValidationResult();
       if(!CFastScalpEntry::ValidateRiskAndAdjust(symbol, signal, confidence, lotSize,
-                                                 cfg, m_riskManager))
+                                                 cfg, m_riskManager, m_entryRiskResult))
          return false;
 
-      return CFastScalpEntry::FinalizeLotSize(symbol, lotSize);
+      if(!CFastScalpEntry::FinalizeLotSize(symbol, lotSize))
+      {
+         if(m_entryRiskResult.virtualReservationOwnerTag != "")
+            m_riskManager.ReleaseVirtualPosition(m_entryRiskResult.virtualReservationOwnerTag);
+         m_entryRiskResult = SValidationResult();
+         m_entryConfigSymbol = "";
+         return false;
+      }
+
+      return true;
    }
 
    bool ExecuteScalpTrade(string symbol, ENUM_TRADE_SIGNAL signal,
@@ -519,6 +556,12 @@ public:
       // has no priced geometry, and a scalp must not ship on the engine-wide raw-point default.
       if(m_entryConfigSymbol != symbol || m_entryConfig.scalpSLPips <= 0)
       {
+         if(m_entryRiskResult.virtualReservationOwnerTag != "" &&
+            m_riskManager != NULL)
+            m_riskManager.ReleaseVirtualPosition(
+               m_entryRiskResult.virtualReservationOwnerTag
+            );
+         m_entryRiskResult = SValidationResult();
          PrintFormat("[SCALP-REJECTED] %s | reason=no priced stop for this symbol (ShouldEnterScalp did not approve it)", symbol);
          return false;
       }
@@ -527,7 +570,8 @@ public:
                                            m_entryConfig, m_magicNumber,
                                            m_tradeManager, m_riskManager, m_aiAdapter,
                                            m_asyncTracker, m_posTracker,
-                                           m_lastScalpTime);
+                                           m_lastScalpTime, m_entryRiskResult);
+      m_entryRiskResult = SValidationResult();
       if(sent)
          StampEntry(symbol);
       m_entryConfigSymbol = "";

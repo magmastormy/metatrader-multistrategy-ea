@@ -449,9 +449,11 @@ public:
                     double newSL = NormalizeDouble(openPrice + buffer, (int)SymbolInfoInteger(PositionGetString(POSITION_SYMBOL), SYMBOL_DIGITS));
                     if(newSL > currentSL)
                     {
-                        m_tradeManager.ModifyPosition(ticket, newSL, PositionGetDouble(POSITION_TP));
-                        PrintFormat("[SL-GUARD] BE applied in RANGE | %s | ticket=%d | SL=%.5f",
-                                    PositionGetString(POSITION_SYMBOL), ticket, newSL);
+                        if(m_tradeManager.ModifyPosition(ticket, newSL, PositionGetDouble(POSITION_TP)))
+                        {
+                            PrintFormat("[SL-GUARD] BE applied in RANGE | %s | ticket=%d | SL=%.5f",
+                                        PositionGetString(POSITION_SYMBOL), ticket, newSL);
+                        }
                     }
                 }
                 else if(!isBuy && currentPrice <= openPrice - buffer && (currentSL > openPrice || currentSL == 0))
@@ -460,9 +462,11 @@ public:
                     double newSL = NormalizeDouble(openPrice - buffer, (int)SymbolInfoInteger(PositionGetString(POSITION_SYMBOL), SYMBOL_DIGITS));
                     if(newSL < currentSL || currentSL == 0)
                     {
-                        m_tradeManager.ModifyPosition(ticket, newSL, PositionGetDouble(POSITION_TP));
-                        PrintFormat("[SL-GUARD] BE applied in RANGE | %s | ticket=%d | SL=%.5f",
-                                    PositionGetString(POSITION_SYMBOL), ticket, newSL);
+                        if(m_tradeManager.ModifyPosition(ticket, newSL, PositionGetDouble(POSITION_TP)))
+                        {
+                            PrintFormat("[SL-GUARD] BE applied in RANGE | %s | ticket=%d | SL=%.5f",
+                                        PositionGetString(POSITION_SYMBOL), ticket, newSL);
+                        }
                     }
                 }
             }

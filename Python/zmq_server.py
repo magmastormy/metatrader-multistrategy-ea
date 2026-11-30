@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import pickle
 import os
@@ -99,6 +100,8 @@ class SignalServer:
                  model_dir: str = "",
                  zmq_port: int = 5555, http_port: int = 8000,
                  enable_http: bool = True, heartbeat_timeout: int = 30) -> None:
+        if enable_http and not HAS_HTTP:
+            raise RuntimeError("HTTP transport requested but FastAPI/uvicorn are unavailable")
         # Universal model (backward compatible)
         self.sess: Optional[ort.InferenceSession] = None
         self.input_name: str = ""
@@ -237,23 +240,69 @@ class SignalServer:
 
     def _setup_http_server(self):
         self.app = FastAPI(title="Python Bridge Server", version="1.1.0")
+        max_body_bytes = 1_000_000
+
+        def authorized(request: Request) -> bool:
+            if not self.auth_token:
+                return True
+            supplied = request.headers.get("Authorization", "")
+            if supplied.startswith("Bearer "):
+                supplied = supplied[7:]
+            elif "X-API-Key" in request.headers:
+                supplied = request.headers["X-API-Key"]
+            return hmac.compare_digest(supplied, self.auth_token)
+
+        async def read_json(request: Request):
+            body = bytearray()
+            async for chunk in request.stream():
+                body.extend(chunk)
+                if len(body) > max_body_bytes:
+                    raise HTTPException(status_code=413, detail="Request body too large")
+            try:
+                return json.loads(body)
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise HTTPException(status_code=422, detail="Invalid JSON body") from exc
 
         @self.app.post("/predict")
         async def predict_endpoint(request: Request):
             self._request_count += 1
             try:
-                data = await request.json()
-                features = np.asarray(data["features"], dtype=np.float32)
+                if not authorized(request):
+                    raise HTTPException(status_code=401, detail="Unauthorized")
+                data = await read_json(request)
+                if not isinstance(data, dict) or "features" not in data:
+                    raise HTTPException(status_code=422, detail="Expected an object with features")
+                if not isinstance(data["features"], list) or not data["features"]:
+                    raise HTTPException(status_code=422, detail="features must be a non-empty numeric list")
+                try:
+                    features = np.asarray(data["features"], dtype=np.float32)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=422, detail="features must be numeric") from exc
+                if features.ndim != 1 or not np.isfinite(features).all():
+                    raise HTTPException(status_code=422, detail="features must be a finite flat vector")
                 mode = data.get("mode", "ensemble")
                 family_id = data.get("family_id", -1)
                 symbol = data.get("symbol", "")
                 asset_class = data.get("asset_class", -1)
-                result = self._process_request(features, mode, family_id=family_id, symbol=symbol, asset_class=asset_class)
+                if not isinstance(mode, str) or not isinstance(symbol, str):
+                    raise HTTPException(status_code=422, detail="Invalid mode or symbol")
+                if any(not isinstance(value, int) or isinstance(value, bool)
+                       for value in (family_id, asset_class)):
+                    raise HTTPException(status_code=422, detail="family_id and asset_class must be integers")
+                result = self._process_request(
+                    features, mode, family_id=family_id, symbol=symbol, asset_class=asset_class
+                )
+                if not isinstance(result, dict) or "error" in result:
+                    self._request_error_count += 1
+                    return JSONResponse(content=result if isinstance(result, dict) else {"error": "Invalid inference result"}, status_code=502)
                 self._request_ok_count += 1
                 return JSONResponse(content=result)
-            except Exception as exc:
+            except HTTPException as exc:
                 self._request_error_count += 1
-                raise HTTPException(status_code=500, detail=str(exc))
+                raise exc
+            except Exception:
+                self._request_error_count += 1
+                raise HTTPException(status_code=500, detail="Inference request failed")
 
         @self.app.get("/health")
         async def health_check():
@@ -267,7 +316,9 @@ class SignalServer:
             })
 
         @self.app.get("/heartbeat")
-        async def heartbeat():
+        async def heartbeat(request: Request):
+            if not authorized(request):
+                raise HTTPException(status_code=401, detail="Unauthorized")
             self.last_heartbeat = datetime.now(timezone.utc)
             return JSONResponse(content={
                 "status": "ok",
@@ -381,6 +432,11 @@ class SignalServer:
         # Determine sequence length and feature count for this family
         seq_len = 120 if family_id in (3, 4) else 60  # Jump/DEX use 120
         feat_count = get_feature_count(family_id)  # 83 for Deriv families
+        if features_flat.size != seq_len * feat_count:
+            return {
+                "error": f"Expected {seq_len * feat_count} features for family {family_id}, got {features_flat.size}",
+                "ts": datetime.now(timezone.utc).isoformat(),
+            }
 
         result: dict = {
             "family_id": family_id,
@@ -422,43 +478,35 @@ class SignalServer:
 
         # Family-specific stacking if available
         if "stacker" in models:
-            stacker = models["stacker"]
-            n_base = stacker.get("n_base_models", 2)
-            meta_parts = []
-            # ONNX probs
-            if "onnx_buy" in result:
-                meta_parts.extend([
-                    result.get("onnx_buy", 0.5),
-                    result.get("onnx_sell", 0.5),
-                    result.get("onnx_hold", 0.5),
-                ])
+            signal, error = self._run_stacker(models["stacker"], result)
+            if error:
+                result["error"] = error
             else:
-                meta_parts.extend([0.5, 0.5, 0.5])
-            # LGBM probs
-            meta_parts.extend([
-                result.get("lgbm_buy", 0.5),
-                result.get("lgbm_sell", 0.5),
-                1.0 - result.get("lgbm_buy", 0.5) - result.get("lgbm_sell", 0.5),
-            ])
-            # CatBoost probs
-            if "catboost_buy" in result:
-                meta_parts.extend([
-                    result.get("catboost_buy", 0.5),
-                    result.get("catboost_sell", 0.5),
-                    1.0 - result.get("catboost_buy", 0.5) - result.get("catboost_sell", 0.5),
-                ])
-            # XGBoost probs
-            if "xgboost_buy" in result:
-                meta_parts.extend([
-                    result.get("xgboost_buy", 0.5),
-                    result.get("xgboost_sell", 0.5),
-                    1.0 - result.get("xgboost_buy", 0.5) - result.get("xgboost_sell", 0.5),
-                ])
-            meta_feats = np.array([meta_parts]).reshape(1, -1)
-            scaled = stacker["scaler"].transform(meta_feats)
-            result["stacker_signal"] = float(stacker["ridge"].predict(scaled)[0])
+                result["stacker_signal"] = signal
 
         return result
+
+    @staticmethod
+    def _run_stacker(stacker: dict, result: dict) -> tuple[float | None, str | None]:
+        base_names = ["onnx", "lgbm", "catboost", "xgboost"]
+        width = getattr(stacker["scaler"], "n_features_in_", None)
+        n_base = int(width // 3) if width else int(stacker.get("n_base_models", 2))
+        if width and width % 3 or n_base < 2 or n_base > len(base_names):
+            return None, "Stacker feature contract is invalid"
+        missing = [f"{name}_{side}" for name in base_names[:n_base]
+                   for side in ("sell", "buy") if f"{name}_{side}" not in result]
+        if missing:
+            return None, f"Stacker base probabilities unavailable: {', '.join(missing)}"
+        parts = []
+        for name in base_names[:n_base]:
+            sell = float(result[f"{name}_sell"])
+            buy = float(result[f"{name}_buy"])
+            hold = float(result.get(f"{name}_hold", 1.0 - sell - buy))
+            if not all(np.isfinite([sell, hold, buy])) or min(sell, hold, buy) < 0.0:
+                return None, f"Stacker base probabilities invalid: {name}"
+            parts.extend([sell, hold, buy])
+        meta = stacker["scaler"].transform(np.asarray([parts], dtype=np.float32))
+        return float(stacker["ridge"].predict(meta)[0]), None
 
     def _predict_asset_class(self, features_flat: np.ndarray, asset_class: int, mode: str) -> dict:
         """Asset-class-specific prediction for non-Deriv instruments (Batch 103)."""
@@ -483,6 +531,7 @@ class SignalServer:
             result["buy_prob"] = float(onnx_probs[0, 2])
             result["sell_prob"] = float(onnx_probs[0, 0])
             result["hold_prob"] = float(onnx_probs[0, 1])
+            result["onnx_hold"] = float(onnx_probs[0, 1])
 
         # GBDT predictions
         X_flat = features_flat.reshape(1, -1).astype(np.float32)
@@ -503,18 +552,11 @@ class SignalServer:
 
         # Stacking if available
         if "stacker" in models:
-            stacker = models["stacker"]
-            meta_parts = []
-            if "onnx_buy" in result:
-                meta_parts.extend([result.get("onnx_buy", 0.5), result.get("onnx_sell", 0.5), result.get("onnx_hold", 0.5)])
+            signal, error = self._run_stacker(models["stacker"], result)
+            if error:
+                result["error"] = error
             else:
-                meta_parts.extend([0.5, 0.5, 0.5])
-            for gbdt in ["lgbm", "catboost", "xgboost"]:
-                if f"{gbdt}_buy" in result:
-                    meta_parts.extend([result[f"{gbdt}_buy"], result[f"{gbdt}_sell"], 1.0 - result[f"{gbdt}_buy"] - result[f"{gbdt}_sell"]])
-            meta_feats = np.array([meta_parts]).reshape(1, -1)
-            scaled = stacker["scaler"].transform(meta_feats)
-            result["stacker_signal"] = float(stacker["ridge"].predict(scaled)[0])
+                result["stacker_signal"] = signal
 
         return result
 
@@ -562,8 +604,15 @@ class SignalServer:
                             pass
                         continue
 
-                    # L16: Validate required keys
-                    message_type = message.get("type", "") if isinstance(message, dict) else ""
+                    # Authenticate before heartbeat refresh, validation, or inference.
+                    if not isinstance(message, dict):
+                        self.socket.send_json({"error": "Expected a JSON object"})
+                        continue
+                    if self.auth_token and message.get("token") != self.auth_token:
+                        self.socket.send_json({"error": "Unauthorized"})
+                        continue
+
+                    message_type = message.get("type", "")
                     if message_type == "heartbeat":
                         self.last_heartbeat = datetime.now(timezone.utc)
                         try:
@@ -571,27 +620,24 @@ class SignalServer:
                                 "status": "ok",
                                 "ts": datetime.now(timezone.utc).isoformat()
                             })
-                        except:
+                        except Exception:
                             pass
                         continue
 
-                    if not isinstance(message, dict) or "features" not in message:
-                        try:
-                            self.socket.send_json({"error": "Missing required key: 'features'"})
-                        except:
-                            pass
-                        continue
-
-                    if self.auth_token and message.get("token") != self.auth_token:
-                        try:
-                            self.socket.send_json({"error": "Unauthorized"})
-                        except:
-                            pass
+                    if "features" not in message:
+                        self.socket.send_json({"error": "Missing required key: 'features'"})
                         continue
 
                     self.last_heartbeat = datetime.now(timezone.utc)
 
-                    payload = np.asarray(message["features"], dtype=np.float32)
+                    try:
+                        payload = np.asarray(message["features"], dtype=np.float32)
+                    except (TypeError, ValueError):
+                        self.socket.send_json({"error": "features must be a numeric flat vector"})
+                        continue
+                    if payload.ndim != 1 or payload.size == 0 or not np.isfinite(payload).all():
+                        self.socket.send_json({"error": "features must be a finite non-empty flat vector"})
+                        continue
                     mode = message.get("mode", "ensemble")
                     family_id = message.get("family_id", -1)
                     symbol = message.get("symbol", "")

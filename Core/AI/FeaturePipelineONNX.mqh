@@ -40,7 +40,7 @@ public:
         m_scalerPath = scalerPath;
         InitializeConfig();
         
-        if(!m_scaler.LoadParams(m_scalerPath, true, FEATURE_VECTOR_SIZE))
+        if(!m_scaler.LoadParams(m_scalerPath, false, FEATURE_VECTOR_SIZE))
             PrintFormat("[PIPELINE-ONNX] Scaler missing or incompatible | expected_features=%d | path=%s | inference disabled",
                         FEATURE_VECTOR_SIZE, m_scalerPath);
     }
@@ -76,8 +76,14 @@ public:
         for(int step = 0; step < seqLen; step++)
         {
             int barShift = MathMax(1, seqLen - step);
+            datetime featureTime = iTime(symbol, timeframe, barShift);
             double stepFeatures[];
-            if(!BuildFeatures(symbol, timeframe, stepFeatures, barShift))
+            bool ticksReady = false;
+            if(featureTime <= 0 ||
+               !CAIFeatureVectorBuilder::BuildNNFeatureVectorAtTime(
+                   symbol, timeframe, stepFeatures, barShift,
+                   (long)featureTime * 1000, ticksReady) ||
+               !ticksReady || !m_scaler.IsLoaded() || !m_scaler.Apply(stepFeatures))
                 return false;
             
             for(int f = 0; f < FEATURE_VECTOR_SIZE; f++)
@@ -108,8 +114,10 @@ public:
     virtual bool IsReady() const override
     {
         CIndicatorManager* ind = CIndicatorManager::Instance();
-        return (ind != NULL);
+        return m_scaler.IsLoaded() && (ind != NULL);
     }
+
+    ulong GetScalerHash() const { return m_scaler.GetScalerHash(); }
     
     virtual string GetFeatureNames() const override
     {

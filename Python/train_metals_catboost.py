@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 
-from train_common import ASSET_CLASS_IDS, ASSET_CLASS_NAMES, load_split_full, report_trained_model, save_train_meta
+from train_common import ASSET_CLASS_IDS, ASSET_CLASS_NAMES, load_split_with_label_ends, report_trained_model, save_train_meta
 
 
 ASSET_CLASS_NAME = "metals"
@@ -28,7 +28,7 @@ def main() -> None:
     except ImportError as exc:
         raise SystemExit("xgboost is required for train_metals_catboost.py") from exc
 
-    X_tr, X_va, X_te, y_tr, y_va, y_te, ts_tr, ts_va, ts_te, metadata = load_split_full(
+    X_tr, X_va, X_te, y_tr, y_va, y_te, ts_tr, ts_va, ts_te, label_end_tr, _label_end_va, _label_end_te, metadata = load_split_with_label_ends(
         args.csv,
         seq_len=args.seq_len,
         k=args.k,
@@ -55,7 +55,7 @@ def main() -> None:
     report_trained_model(cb_model, X_te, y_te, cb_path,
                          f"metals_catboost asset_class={ASSET_CLASS_NAME}({ASSET_CLASS_ID})",
                          metadata)
-    save_train_meta(cb_path, ts_tr, ts_va, seq_len=args.seq_len, k=args.k, vert=args.vert, asset_class=ASSET_CLASS_ID)
+    save_train_meta(cb_path, ts_tr, ts_va, train_label_end=label_end_tr, seq_len=args.seq_len, k=args.k, vert=args.vert, asset_class=ASSET_CLASS_ID)
 
     # XGBoost: breakout probability with higher max depth
     xgb_model = xgb.XGBClassifier(
@@ -76,7 +76,7 @@ def main() -> None:
     report_trained_model(xgb_model, X_te, y_te, xgb_path,
                          f"metals_xgboost asset_class={ASSET_CLASS_NAME}({ASSET_CLASS_ID})",
                          metadata)
-    save_train_meta(xgb_path, ts_tr, ts_va, seq_len=args.seq_len, k=args.k, vert=args.vert, asset_class=ASSET_CLASS_ID)
+    save_train_meta(xgb_path, ts_tr, ts_va, train_label_end=label_end_tr, seq_len=args.seq_len, k=args.k, vert=args.vert, asset_class=ASSET_CLASS_ID)
 
 
 if __name__ == "__main__":

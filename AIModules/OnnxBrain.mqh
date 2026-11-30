@@ -5,6 +5,7 @@
 #define ONNX_BRAIN_MQH
 
 #include "AIConfig.mqh"
+#include "../Core/AI/NativeModelContract.mqh"
 
 #ifndef ONNX_SEQ_LEN
 #define ONNX_SEQ_LEN    AI_ONNX_SEQ_LEN
@@ -24,6 +25,7 @@ class COnnxBrain
 {
 private:
     long   m_handle;
+    ulong  m_modelHash;
     bool   m_loaded;
     bool   m_full;
     int    m_head;
@@ -163,6 +165,7 @@ public:
     COnnxBrain()
     {
         m_handle = INVALID_HANDLE;
+        m_modelHash = 0;
         m_loaded = false;
         m_full = false;
         m_head = 0;
@@ -196,6 +199,7 @@ public:
             return false;
         }
 
+        m_modelHash = NativeFnv1a64(modelBuffer);
         m_loaded = true;
         Print("[ONNX] Model initialized");
         return true;
@@ -206,6 +210,7 @@ public:
         if(m_handle != INVALID_HANDLE)
             OnnxRelease(m_handle);
         m_handle = INVALID_HANDLE;
+        m_modelHash = 0;
         m_loaded = false;
         m_full = false;
         m_activeWins = 0.0;
@@ -225,6 +230,27 @@ public:
             m_full = true;
     }
 
+    void SetSequence(const double &sequence[], const int size)
+    {
+        m_full = false;
+        m_signal = 1;
+        m_confidence = 0.0;
+        if(size != ONNX_SEQ_LEN * ONNX_FEAT_DIM)
+            return;
+        for(int t = 0; t < ONNX_SEQ_LEN; t++)
+        {
+            for(int f = 0; f < ONNX_FEAT_DIM; f++)
+            {
+                int index = t * ONNX_FEAT_DIM + f;
+                if(!MathIsValidNumber(sequence[index]))
+                    return;
+                m_featureBuf[t][f] = (float)sequence[index];
+            }
+        }
+        m_head = ONNX_SEQ_LEN;
+        m_full = true;
+    }
+
     bool RunInference()
     {
         float probs[];
@@ -237,6 +263,7 @@ public:
     }
 
     int GetSignal() const { return m_signal; }           // 0=SELL,1=NEUTRAL,2=BUY
+    ulong GetModelHash() const { return m_modelHash; }
     double GetConfidence() const { return m_confidence; }
     double GetActiveAccuracy() const { return (m_activeTotal > 0) ? (m_activeWins / m_activeTotal) : 0.0; }
     int GetActiveTotal() const { return (int)m_activeTotal; }

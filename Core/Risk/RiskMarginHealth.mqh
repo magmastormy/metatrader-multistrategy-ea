@@ -37,8 +37,8 @@ public:
                                  string &message) const
     {
         double freeMargin = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
-        if(!MathIsValidNumber(projectedFreeMargin) || projectedFreeMargin < 0.0 ||
-           !MathIsValidNumber(projectedMarginLevel) || projectedMarginLevel < 0.0 ||
+        if(!MathIsValidNumber(projectedFreeMargin) || projectedFreeMargin <= 0.0 ||
+           !MathIsValidNumber(projectedMarginLevel) || projectedMarginLevel <= 0.0 ||
            !MathIsValidNumber(freeMargin) || freeMargin <= 0.0)
         {
             message = "Invalid broker margin projection";

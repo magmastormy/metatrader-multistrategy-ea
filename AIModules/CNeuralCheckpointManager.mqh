@@ -280,13 +280,52 @@ public:
     {
         NNModelStorage_EnsureFolders();
         string primaryFile = NNModelStorage_GetPrimaryPath(m_symbol, m_timeframe, m_version);
-        if(!FileIsExist(primaryFile, FILE_COMMON))
+        string backupFile = NNModelStorage_GetBackupPath(m_symbol, m_timeframe, m_version);
+        if(LoadCheckpointFromFile(primaryFile, W1, W2, W3, W4, B1, B2, B3, B4,
+                                  adamM, adamV, adamStep, featureMean, featureM2, featureCount,
+                                  normalizationReady, checkpointTime, onlineTraining, selfLabeling,
+                                  sampleInterval, checkpointEvery, epoch, lastLoss, trainingSteps,
+                                  checkpointWrites, totalObs, tradeLinked, temperature,
+                                  trainingBuffer, trainCount, trainHead,
+                                  barrierBuffer, barrierCount, barrierHead, dataManager))
+            return true;
+        if(!FileIsExist(backupFile, FILE_COMMON) ||
+           !NNModelStorage_RestorePrimaryFromBackup(primaryFile, backupFile))
+            return false;
+        if(LoadCheckpointFromFile(primaryFile, W1, W2, W3, W4, B1, B2, B3, B4,
+                                  adamM, adamV, adamStep, featureMean, featureM2, featureCount,
+                                  normalizationReady, checkpointTime, onlineTraining, selfLabeling,
+                                  sampleInterval, checkpointEvery, epoch, lastLoss, trainingSteps,
+                                  checkpointWrites, totalObs, tradeLinked, temperature,
+                                  trainingBuffer, trainCount, trainHead,
+                                  barrierBuffer, barrierCount, barrierHead, dataManager))
+            return true;
+        m_lastLoadStatus = "BACKUP_LOAD_FAILED";
+        return false;
+    }
+
+    bool LoadCheckpointFromFile(const string checkpointFile,
+                       double &W1[][], double &W2[][], double &W3[][], double &W4[][],
+                       double &B1[], double &B2[], double &B3[], double &B4[],
+                       double &adamM[], double &adamV[], long &adamStep,
+                       double &featureMean[], double &featureM2[], long &featureCount,
+                       bool &normalizationReady, datetime &checkpointTime,
+                       bool &onlineTraining, bool &selfLabeling,
+                       int &sampleInterval, int &checkpointEvery,
+                       int &epoch, double &lastLoss, int &trainingSteps,
+                       int &checkpointWrites, int &totalObs, int &tradeLinked,
+                       double &temperature,
+                       STrainingExample &trainingBuffer[], int &trainCount, int &trainHead,
+                       SBarrierEntry &barrierBuffer[], int &barrierCount, int &barrierHead,
+                       CTrainingDataManager* dataManager)
+    {
+        if(!FileIsExist(checkpointFile, FILE_COMMON))
         {
             m_lastLoadStatus = "FILE_NOT_FOUND";
             return false;
         }
 
-        int fh = FileOpen(primaryFile, FILE_READ | FILE_BIN | FILE_COMMON);
+        int fh = FileOpen(checkpointFile, FILE_READ | FILE_BIN | FILE_COMMON);
         if(fh == INVALID_HANDLE)
         {
             m_lastLoadStatus = "FILE_OPEN_FAILED";
@@ -325,6 +364,7 @@ public:
         long resolvedCount = FileReadLong(fh);
         if(resolvedCount < 0)
         {
+            FileClose(fh);
             PrintFormat("[CHECKPOINT] WARNING: Invalid resolved count %d in checkpoint", resolvedCount);
             return false;
         }
@@ -362,7 +402,14 @@ public:
         for(int i = 0; i < ArraySize(B3); i++) B3[i] = FileReadDouble(fh);
         for(int i = 0; i < ArraySize(B4); i++) B4[i] = FileReadDouble(fh);
 
-        trainCount = MathMin(FileReadInteger(fh), NN_MAX_TRAINING_EXAMPLES);
+        int persistedTrainCount = FileReadInteger(fh);
+        if(persistedTrainCount < 0 || persistedTrainCount > NN_MAX_TRAINING_EXAMPLES)
+        {
+            FileClose(fh);
+            m_lastLoadStatus = "INVALID_TRAIN_COUNT";
+            return false;
+        }
+        trainCount = persistedTrainCount;
         trainHead = trainCount % NN_MAX_TRAINING_EXAMPLES;
         for(int i = 0; i < NN_MAX_TRAINING_EXAMPLES; i++)
             trainingBuffer[i].Reset();
@@ -379,7 +426,14 @@ public:
                 trainingBuffer[i].metaInput[j] = FileReadDouble(fh);
         }
 
-        barrierCount = MathMin(FileReadInteger(fh), NN_MAX_PERSISTED_SAMPLES);
+        int persistedBarrierCount = FileReadInteger(fh);
+        if(persistedBarrierCount < 0 || persistedBarrierCount > NN_MAX_PERSISTED_SAMPLES)
+        {
+            FileClose(fh);
+            m_lastLoadStatus = "INVALID_BARRIER_COUNT";
+            return false;
+        }
+        barrierCount = persistedBarrierCount;
         barrierHead = barrierCount;
         for(int i = 0; i < NN_MAX_PERSISTED_SAMPLES; i++)
             barrierBuffer[i].Reset();
@@ -403,80 +457,91 @@ public:
                 barrierBuffer[i].metaInput[j] = FileReadDouble(fh);
         }
 
-        if(!FileIsEnding(fh))
-            temperature = FileReadDouble(fh);
-
-        if(!FileIsEnding(fh))
+        long footerStart = (long)FileTell(fh);
+        if((ulong)footerStart + (ulong)sizeof(double) + (ulong)sizeof(long) != FileSize(fh))
         {
-            ulong storedChecksum = (ulong)FileReadLong(fh);
-            ulong hash1 = 0x123456789ABCDEF0;
-            ulong hash2 = 0xFEDCBA9876543210;
-            for(int i = 0; i < ArraySize(featureMean) && i < FEATURE_VECTOR_SIZE; i++)
+            FileClose(fh);
+            m_lastLoadStatus = "REJECTED_TRUNCATED_CHECKSUM";
+            return false;
+        }
+
+        temperature = FileReadDouble(fh);
+        if(!MathIsValidNumber(temperature) || temperature <= 0.0)
+        {
+            FileClose(fh);
+            m_lastLoadStatus = "REJECTED_TRUNCATED_OR_INVALID_FOOTER";
+            return false;
+        }
+
+        ulong storedChecksum = (ulong)FileReadLong(fh);
+
+        ulong hash1 = 0x123456789ABCDEF0;
+        ulong hash2 = 0xFEDCBA9876543210;
+        for(int i = 0; i < ArraySize(featureMean) && i < FEATURE_VECTOR_SIZE; i++)
+        {
+            hash1 ^= (ulong)(featureMean[i] * 1000000.0);
+            hash2 ^= (ulong)(featureM2[i] * 1000000.0);
+            hash1 = hash1 * 6364136223846793005ULL + 1442695040888963407ULL;
+            hash2 = hash2 * 6364136223846793005ULL + 1442695040888963407ULL;
+        }
+        for(int i = 0; i < ArrayRange(W1, 0); i++)
+            for(int j = 0; j < ArrayRange(W1, 1); j++)
             {
-                hash1 ^= (ulong)(featureMean[i] * 1000000.0);
-                hash2 ^= (ulong)(featureM2[i] * 1000000.0);
-                hash1 = hash1 * 6364136223846793005ULL + 1442695040888963407ULL;
-                hash2 = hash2 * 6364136223846793005ULL + 1442695040888963407ULL;
-            }
-            for(int i = 0; i < ArrayRange(W1, 0); i++)
-                for(int j = 0; j < ArrayRange(W1, 1); j++)
-                {
-                    hash1 ^= (ulong)(W1[i][j] * 1000000.0);
-                    hash2 ^= (ulong)(i * 31 + j);
-                    hash1 = hash1 * 6364136223846793005ULL + 1442695040888963407ULL;
-                }
-            for(int i = 0; i < ArrayRange(W2, 0); i++)
-                for(int j = 0; j < ArrayRange(W2, 1); j++)
-                {
-                    hash2 ^= (ulong)(W2[i][j] * 1000000.0);
-                    hash1 ^= (ulong)(i * 17 + j);
-                    hash2 = hash2 * 6364136223846793005ULL + 1442695040888963407ULL;
-                }
-            for(int i = 0; i < ArrayRange(W3, 0); i++)
-                for(int j = 0; j < ArrayRange(W3, 1); j++)
-                {
-                    hash1 ^= (ulong)(W3[i][j] * 1000000.0);
-                    hash2 ^= (ulong)(i * 13 + j);
-                    hash1 = hash1 * 6364136223846793005ULL + 1442695040888963407ULL;
-                }
-            for(int i = 0; i < ArrayRange(W4, 0); i++)
-                for(int j = 0; j < ArrayRange(W4, 1); j++)
-                {
-                    hash2 ^= (ulong)(W4[i][j] * 1000000.0);
-                    hash1 ^= (ulong)(i * 7 + j);
-                    hash2 = hash2 * 6364136223846793005ULL + 1442695040888963407ULL;
-                }
-            for(int i = 0; i < ArraySize(B1); i++)
-            {
-                hash1 ^= (ulong)(B1[i] * 1000000.0);
+                hash1 ^= (ulong)(W1[i][j] * 1000000.0);
+                hash2 ^= (ulong)(i * 31 + j);
                 hash1 = hash1 * 6364136223846793005ULL + 1442695040888963407ULL;
             }
-            for(int i = 0; i < ArraySize(B2); i++)
+        for(int i = 0; i < ArrayRange(W2, 0); i++)
+            for(int j = 0; j < ArrayRange(W2, 1); j++)
             {
-                hash2 ^= (ulong)(B2[i] * 1000000.0);
+                hash2 ^= (ulong)(W2[i][j] * 1000000.0);
+                hash1 ^= (ulong)(i * 17 + j);
                 hash2 = hash2 * 6364136223846793005ULL + 1442695040888963407ULL;
             }
-            for(int i = 0; i < ArraySize(B3); i++)
+        for(int i = 0; i < ArrayRange(W3, 0); i++)
+            for(int j = 0; j < ArrayRange(W3, 1); j++)
             {
-                hash1 ^= (ulong)(B3[i] * 1000000.0);
+                hash1 ^= (ulong)(W3[i][j] * 1000000.0);
+                hash2 ^= (ulong)(i * 13 + j);
                 hash1 = hash1 * 6364136223846793005ULL + 1442695040888963407ULL;
             }
-            for(int i = 0; i < ArraySize(B4); i++)
+        for(int i = 0; i < ArrayRange(W4, 0); i++)
+            for(int j = 0; j < ArrayRange(W4, 1); j++)
             {
-                hash2 ^= (ulong)(B4[i] * 1000000.0);
+                hash2 ^= (ulong)(W4[i][j] * 1000000.0);
+                hash1 ^= (ulong)(i * 7 + j);
                 hash2 = hash2 * 6364136223846793005ULL + 1442695040888963407ULL;
             }
-            hash1 ^= (ulong)trainCount;
-            hash2 ^= (ulong)barrierCount;
-            hash1 ^= (ulong)(temperature * 1000000.0);
-            ulong computedChecksum = hash1 ^ (hash2 << 1);
-            if(storedChecksum != computedChecksum)
-            {
-                FileClose(fh);
-                m_lastLoadStatus = "REJECTED_CHECKSUM_MISMATCH";
-                PrintFormat("[CHECKPOINT-MGR] %s REJECTED_CHECKSUM_MISMATCH", m_symbol);
-                return false;
-            }
+        for(int i = 0; i < ArraySize(B1); i++)
+        {
+            hash1 ^= (ulong)(B1[i] * 1000000.0);
+            hash1 = hash1 * 6364136223846793005ULL + 1442695040888963407ULL;
+        }
+        for(int i = 0; i < ArraySize(B2); i++)
+        {
+            hash2 ^= (ulong)(B2[i] * 1000000.0);
+            hash2 = hash2 * 6364136223846793005ULL + 1442695040888963407ULL;
+        }
+        for(int i = 0; i < ArraySize(B3); i++)
+        {
+            hash1 ^= (ulong)(B3[i] * 1000000.0);
+            hash1 = hash1 * 6364136223846793005ULL + 1442695040888963407ULL;
+        }
+        for(int i = 0; i < ArraySize(B4); i++)
+        {
+            hash2 ^= (ulong)(B4[i] * 1000000.0);
+            hash2 = hash2 * 6364136223846793005ULL + 1442695040888963407ULL;
+        }
+        hash1 ^= (ulong)trainCount;
+        hash2 ^= (ulong)barrierCount;
+        hash1 ^= (ulong)(temperature * 1000000.0);
+        ulong computedChecksum = hash1 ^ (hash2 << 1);
+        if(storedChecksum != computedChecksum)
+        {
+            FileClose(fh);
+            m_lastLoadStatus = "REJECTED_CHECKSUM_MISMATCH";
+            PrintFormat("[CHECKPOINT-MGR] %s REJECTED_CHECKSUM_MISMATCH", m_symbol);
+            return false;
         }
 
         FileClose(fh);

@@ -1,5 +1,5 @@
 // AIFeatureVectorBuilder.mqh
-// Canonical 65-feature AI input builder for NN / ONNX / sequence
+// Canonical 70-feature AI input builder for NN / ONNX / sequence
 #property strict
 
 #ifndef CORE_AI_FEATURE_VECTOR_BUILDER_MQH
@@ -131,6 +131,64 @@ private:
                 s_lastHistoryLog = now;
             }
             return false;
+        }
+        return true;
+    }
+
+    static bool RawSeriesReady(const string symbol, const ENUM_TIMEFRAMES timeframe,
+                               const int barShift, const int requiredBars)
+    {
+        if(symbol == "" || barShift < 1 || requiredBars <= 0)
+            return false;
+        MqlRates rates[];
+        if(CopyRates(symbol, timeframe, barShift, requiredBars, rates) != requiredBars)
+            return false;
+        for(int i = 0; i < requiredBars; i++)
+        {
+            if(rates[i].time <= 0 ||
+               !MathIsValidNumber(rates[i].open) || !MathIsValidNumber(rates[i].high) ||
+               !MathIsValidNumber(rates[i].low) || !MathIsValidNumber(rates[i].close) ||
+               !MathIsValidNumber((double)rates[i].tick_volume) ||
+               rates[i].open <= 0.0 || rates[i].high <= 0.0 ||
+               rates[i].low <= 0.0 || rates[i].close <= 0.0 ||
+               rates[i].high < rates[i].low || rates[i].tick_volume < 0)
+                return false;
+        }
+        return true;
+    }
+
+    static bool IndicatorValueReady(const int handle, const int buffer, const int shift,
+                                    double &value)
+    {
+        value = 0.0;
+        if(handle == INVALID_HANDLE || shift < 0)
+            return false;
+        double bufferValue[];
+        if(CopyBuffer(handle, buffer, shift, 1, bufferValue) <= 0)
+            return false;
+        if(!MathIsValidNumber(bufferValue[0]) || bufferValue[0] == EMPTY_VALUE)
+            return false;
+        value = bufferValue[0];
+        return true;
+    }
+
+    static bool IndicatorReadsReady(const int &handles[], const int &bufferMasks[],
+                                    const int requiredShift)
+    {
+        if(ArraySize(handles) != ArraySize(bufferMasks) || requiredShift < 0)
+            return false;
+        for(int i = 0; i < ArraySize(handles); i++)
+        {
+            if(handles[i] == INVALID_HANDLE)
+                return false;
+            for(int buffer = 0; buffer < 3; buffer++)
+            {
+                if((bufferMasks[i] & (1 << buffer)) == 0)
+                    continue;
+                double value = 0.0;
+                if(!IndicatorValueReady(handles[i], buffer, requiredShift, value))
+                    return false;
+            }
         }
         return true;
     }
@@ -531,7 +589,200 @@ private:
         return 1.0;
     }
 
+    static int LowerBoundTick(const MqlTick &ticks[], const long timeMs)
+    {
+        int low = 0;
+        int high = ArraySize(ticks);
+        while(low < high)
+        {
+            int middle = low + (high - low) / 2;
+            if(ticks[middle].time_msc < timeMs)
+                low = middle + 1;
+            else
+                high = middle;
+        }
+        return low;
+    }
+
+    static int UpperBoundTick(const MqlTick &ticks[], const long timeMs)
+    {
+        int low = 0;
+        int high = ArraySize(ticks);
+        while(low < high)
+        {
+            int middle = low + (high - low) / 2;
+            if(ticks[middle].time_msc <= timeMs)
+                low = middle + 1;
+            else
+                high = middle;
+        }
+        return low;
+    }
+
+    static bool ComputeOrderFlowImbalanceInRange(const MqlTick &ticks[],
+                                                 const int start,
+                                                 const int end,
+                                                 double &value)
+    {
+        value = 0.0;
+        if(start < 0 || end < start || end >= ArraySize(ticks) || end - start + 1 <= 1)
+            return false;
+        int first = start;
+        if(end - start + 1 > 128)
+            first = end - 127;
+
+        double ofi = 0.0;
+        for(int i = first + 1; i <= end; i++)
+        {
+            double bidDelta = ticks[i].bid - ticks[i - 1].bid;
+            double askDelta = ticks[i].ask - ticks[i - 1].ask;
+            double volNow = ResolveTickVolume(ticks[i]);
+            double volPrev = ResolveTickVolume(ticks[i - 1]);
+
+            double eBid = 0.0;
+            if(bidDelta > 0.0)
+                eBid = volNow;
+            else if(MathAbs(bidDelta) <= 1e-9)
+                eBid = volNow - volPrev;
+            else
+                eBid = -volPrev;
+
+            double eAsk = 0.0;
+            if(askDelta < 0.0)
+                eAsk = volNow;
+            else if(MathAbs(askDelta) <= 1e-9)
+                eAsk = volNow - volPrev;
+            else
+                eAsk = -volPrev;
+
+            ofi += (eBid - eAsk);
+        }
+
+        value = ClampValue(MathTanh(ofi / 1000.0), -1.0, 1.0);
+        return true;
+    }
+
+    static bool ComputeTimeSinceLastSpikeInRange(const string symbol,
+                                                 const MqlTick &ticks[],
+                                                 const int start,
+                                                 const int end,
+                                                 double &value)
+    {
+        value = 1.0;
+        if(!IsSyntheticSpikeProfileSymbol(symbol))
+            return true;
+        if(start < 0 || end < start || end >= ArraySize(ticks) || end - start + 1 <= 2)
+            return false;
+        int first = start;
+        if(end - start + 1 > 256)
+            first = end - 255;
+
+        double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+        if(point <= 0.0)
+            point = 0.00001;
+
+        double baseline = 0.0;
+        int baselineCount = 0;
+        for(int i = first + 1; i <= end; i++)
+        {
+            double currPrice = ResolveTickTradePrice(ticks[i]);
+            double prevPrice = ResolveTickTradePrice(ticks[i - 1]);
+            if(currPrice <= 0.0 || prevPrice <= 0.0)
+                continue;
+
+            baseline += MathAbs(currPrice - prevPrice);
+            baselineCount++;
+        }
+
+        double avgMove = (baselineCount > 0) ? (baseline / (double)baselineCount) : 0.0;
+        double spikeThreshold = MathMax(point * 10.0, avgMove * 5.0);
+        if(spikeThreshold <= 0.0)
+            spikeThreshold = point * 10.0;
+
+        for(int i = end; i > first; i--)
+        {
+            double currPrice = ResolveTickTradePrice(ticks[i]);
+            double prevPrice = ResolveTickTradePrice(ticks[i - 1]);
+            if(currPrice <= 0.0 || prevPrice <= 0.0)
+                continue;
+
+            double move = MathAbs(currPrice - prevPrice);
+            if(move >= spikeThreshold)
+            {
+                int ticksSinceSpike = end - i;
+                value = ClampValue((double)ticksSinceSpike / (double)(end - first), 0.0, 1.0);
+                return true;
+            }
+        }
+        return true;
+    }
+
 public:
+    static int CopyTicksRangeReady(const string symbol,
+                                   MqlTick &ticks[],
+                                   const long fromMs,
+                                   const long toMs)
+    {
+        ulong deadline = GetTickCount64() + 30000;
+        while(true)
+        {
+            ResetLastError();
+            int copied = CopyTicksRange(symbol, ticks, COPY_TICKS_ALL, fromMs, toMs);
+            if(copied > 0)
+                return copied;
+            int error = GetLastError();
+            if((error != 4401 && error != 4402 && error != 4403 && error != 4404) ||
+               GetTickCount64() >= deadline)
+                return 0;
+            Sleep(250);
+        }
+    }
+
+    static bool BuildNNFeatureVectorAtTimeFromTicks(const string symbol,
+                                                    const ENUM_TIMEFRAMES timeframe,
+                                                    double &features[],
+                                                    const int barShift,
+                                                    const long featureTimeMs,
+                                                    const MqlTick &ticks[],
+                                                    bool &ticksReady)
+    {
+        ticksReady = false;
+        if(!BuildNNFeatureVector(symbol, timeframe, features, barShift) ||
+           ArraySize(features) != FEATURE_VECTOR_SIZE)
+            return false;
+
+        long fromMs = featureTimeMs - (long)PeriodSeconds(timeframe) * 1000;
+        int start = LowerBoundTick(ticks, fromMs);
+        int end = UpperBoundTick(ticks, featureTimeMs) - 1;
+        double ofi = 0.0;
+        double spikeAge = 1.0;
+        if(!ComputeOrderFlowImbalanceInRange(ticks, start, end, ofi) ||
+           !ComputeTimeSinceLastSpikeInRange(symbol, ticks, start, end, spikeAge))
+            return false;
+
+        features[55] = ofi;
+        features[56] = spikeAge;
+        ticksReady = true;
+        return true;
+    }
+
+    static bool BuildNNFeatureVectorAtTime(const string symbol,
+                                           const ENUM_TIMEFRAMES timeframe,
+                                           double &features[],
+                                           const int barShift,
+                                           const long featureTimeMs,
+                                           bool &ticksReady)
+    {
+        ticksReady = false;
+        MqlTick ticks[];
+        long fromMs = featureTimeMs - (long)PeriodSeconds(timeframe) * 1000;
+        if(CopyTicksRangeReady(symbol, ticks, fromMs, featureTimeMs) <= 0)
+            return false;
+        return BuildNNFeatureVectorAtTimeFromTicks(
+            symbol, timeframe, features, barShift, featureTimeMs, ticks, ticksReady
+        );
+    }
+
     static bool BuildNNFeatureVector(const string symbol,
                                      const ENUM_TIMEFRAMES timeframe,
                                      double &features[],
@@ -543,7 +794,9 @@ public:
         if(symbol == "" || barShift < 1)
             return false;
 
-        if(!EnsureBars(symbol, timeframe, barShift, 150))
+        if(!EnsureBars(symbol, timeframe, barShift, 256))
+            return false;
+        if(!RawSeriesReady(symbol, timeframe, barShift, 257))
             return false;
 
         CIndicatorManager* ind = CIndicatorManager::Instance();
@@ -573,6 +826,25 @@ public:
         int hCci = ind.GetCCIHandle(symbol, timeframe, 14, PRICE_CLOSE);
         int hStoch = ind.GetStochasticHandle(symbol, timeframe, 14, 3, 3, MODE_SMA, STO_LOWHIGH);
 
+        int requiredHandles[14];
+        int requiredBufferMasks[14];
+        requiredHandles[0] = hEma8;   requiredBufferMasks[0] = 1;
+        requiredHandles[1] = hEma21;  requiredBufferMasks[1] = 1;
+        requiredHandles[2] = hEma50;  requiredBufferMasks[2] = 1;
+        requiredHandles[3] = hEma100; requiredBufferMasks[3] = 1;
+        requiredHandles[4] = hSma200; requiredBufferMasks[4] = 1;
+        requiredHandles[5] = hRsi14;  requiredBufferMasks[5] = 1;
+        requiredHandles[6] = hRsi7;   requiredBufferMasks[6] = 1;
+        requiredHandles[7] = hAtr14;  requiredBufferMasks[7] = 1;
+        requiredHandles[8] = hAtr50;  requiredBufferMasks[8] = 1;
+        requiredHandles[9] = hAtr5;   requiredBufferMasks[9] = 1;
+        requiredHandles[10] = hBands; requiredBufferMasks[10] = 7;
+        requiredHandles[11] = hMacd;  requiredBufferMasks[11] = 3;
+        requiredHandles[12] = hCci;   requiredBufferMasks[12] = 1;
+        requiredHandles[13] = hStoch; requiredBufferMasks[13] = 3;
+        if(!IndicatorReadsReady(requiredHandles, requiredBufferMasks, barShift + 20))
+            return false;
+
         double atr14 = GetIndicatorValue(hAtr14, 0, barShift);
         double atr50 = GetIndicatorValue(hAtr50, 0, barShift);
         double atr5 = GetIndicatorValue(hAtr5, 0, barShift);
@@ -594,11 +866,17 @@ public:
         double bbMid = (bbUpper + bbLower) * 0.5;
         double macdMain = GetIndicatorValue(hMacd, 0, barShift);
         double macdSignal = GetIndicatorValue(hMacd, 1, barShift);
-        double macdLag1 = GetIndicatorValue(hMacd, 0, barShift + 1) -
-                          GetIndicatorValue(hMacd, 1, barShift + 1);
+        double macdLag1 = 0.0;
+        if(!IndicatorValueReady(hMacd, 0, barShift + 1, macdLag1))
+            return false;
+        double macdSignalLag1 = 0.0;
+        if(!IndicatorValueReady(hMacd, 1, barShift + 1, macdSignalLag1))
+            return false;
+        macdLag1 -= macdSignalLag1;
+        double atrLag = 0.0;
         double cci = GetIndicatorValue(hCci, 0, barShift);
-        double stochK = (hStoch != INVALID_HANDLE) ? GetIndicatorValue(hStoch, 0, barShift) : 50.0;  // %K
-        double stochD = (hStoch != INVALID_HANDLE) ? GetIndicatorValue(hStoch, 1, barShift) : 50.0;  // %D (signal)
+        double stochK = GetIndicatorValue(hStoch, 0, barShift);
+        double stochD = GetIndicatorValue(hStoch, 1, barShift);
 
         double logRet = GetLogReturn(symbol, timeframe, barShift);
         double normRet = (atr14 > 1e-9) ? (logRet / (atr14 + 1e-9)) : 0.0;
@@ -654,11 +932,21 @@ public:
         features[27] = (close > 1e-9) ? (barRange / (close + 1e-9)) : 0.0;
         features[28] = ComputeRollingZScoreRange(symbol, timeframe, barShift, 20);
         features[29] = ComputeCCI(symbol, timeframe, barShift, 14);
-        features[30] = (atr14 > 1e-9) ? (GetLogReturn(symbol, timeframe, barShift + 2) / (atr14 + 1e-9)) : 0.0;
-        features[31] = (atr14 > 1e-9) ? (GetLogReturn(symbol, timeframe, barShift + 3) / (atr14 + 1e-9)) : 0.0;
-        features[32] = (atr14 > 1e-9) ? (GetLogReturn(symbol, timeframe, barShift + 5) / (atr14 + 1e-9)) : 0.0;
-        features[33] = (atr14 > 1e-9) ? (GetLogReturn(symbol, timeframe, barShift + 8) / (atr14 + 1e-9)) : 0.0;
-        features[34] = (atr14 > 1e-9) ? (GetLogReturn(symbol, timeframe, barShift + 13) / (atr14 + 1e-9)) : 0.0;
+        if(!IndicatorValueReady(hAtr14, 0, barShift + 2, atrLag))
+            return false;
+        features[30] = (atrLag > 1e-9) ? (GetLogReturn(symbol, timeframe, barShift + 2) / (atrLag + 1e-9)) : 0.0;
+        if(!IndicatorValueReady(hAtr14, 0, barShift + 3, atrLag))
+            return false;
+        features[31] = (atrLag > 1e-9) ? (GetLogReturn(symbol, timeframe, barShift + 3) / (atrLag + 1e-9)) : 0.0;
+        if(!IndicatorValueReady(hAtr14, 0, barShift + 5, atrLag))
+            return false;
+        features[32] = (atrLag > 1e-9) ? (GetLogReturn(symbol, timeframe, barShift + 5) / (atrLag + 1e-9)) : 0.0;
+        if(!IndicatorValueReady(hAtr14, 0, barShift + 8, atrLag))
+            return false;
+        features[33] = (atrLag > 1e-9) ? (GetLogReturn(symbol, timeframe, barShift + 8) / (atrLag + 1e-9)) : 0.0;
+        if(!IndicatorValueReady(hAtr14, 0, barShift + 13, atrLag))
+            return false;
+        features[34] = (atrLag > 1e-9) ? (GetLogReturn(symbol, timeframe, barShift + 13) / (atrLag + 1e-9)) : 0.0;
         features[35] = ComputeRollingZScoreVolume(symbol, timeframe, barShift, 20);
         features[36] = rsi14Lag1;
         features[37] = rsi14Lag3;
@@ -667,12 +955,14 @@ public:
         features[40] = ComputeRollingZScoreIndicator(hRsi14, barShift, 20);
         features[41] = ComputeRollingZScoreIndicator(hRsi7, barShift, 20);
         features[42] = macdHistNorm;
-        features[43] = (atr14 > 1e-9) ? (macdLag1 / (atr14 + 1e-9)) : 0.0;
+        if(!IndicatorValueReady(hAtr14, 0, barShift + 1, atrLag))
+            return false;
+        features[43] = (atrLag > 1e-9) ? (macdLag1 / (atrLag + 1e-9)) : 0.0;
         features[44] = ComputeAtrRatio(hAtr14, hAtr5, barShift);
         features[45] = ComputeRollingZScoreIndicator(hAtr14, barShift, 20);
         features[46] = GetLogReturn(symbol, timeframe, barShift + 10);
         features[47] = GetLogReturn(symbol, timeframe, barShift + 15);
-        features[48] = (atr14 > 1e-9) ? ((close - ema100) / (atr14 + 1e-9)) : 0.0;
+        features[48] = (atr14 > 1e-9) ? ((close - ComputeRollingMeanClose(symbol, timeframe, barShift, 50)) / (atr14 + 1e-9)) : 0.0;
         features[49] = (atr14 > 1e-9) ? ((close - ma200) / (atr14 + 1e-9)) : 0.0;
         features[50] = ComputeAutocorrProxyZScore(symbol, timeframe, barShift, 1, 20);
         features[51] = ComputeAutocorrProxyZScore(symbol, timeframe, barShift, 5, 20);
@@ -739,11 +1029,60 @@ public:
         // [68] RSI(14) zone [-1,1] (0..1 -> -1..1): encodes overbought/oversold REGIME
         features[68] = (rsi14 - 0.5) * 2.0;
         // [69] MACD histogram slope (current - lag1), normalized by ATR: momentum of the MACD
-        features[69] = macdHistNorm - ((atr14 > 1e-9) ? (macdLag1 / (atr14 + 1e-9)) : 0.0);
+        features[69] = macdHistNorm - ((atrLag > 1e-9) ? (macdLag1 / (atrLag + 1e-9)) : 0.0);
 
         for(int i = 0; i < FEATURE_VECTOR_SIZE; i++)
             features[i] = SanitizeFeature(features[i]);
 
+        return true;
+    }
+
+    static bool BuildPythonFeatureSequence(const string symbol,
+                                           const ENUM_TIMEFRAMES timeframe,
+                                           double &sequence[])
+    {
+        if(FEATURE_VECTOR_SIZE < PYTHON_BASE_FEATURE_COUNT)
+            return false;
+
+        ArrayResize(sequence, PYTHON_BASE_SEQUENCE_LENGTH * PYTHON_BASE_FEATURE_COUNT);
+        ArrayInitialize(sequence, 0.0);
+
+        for(int step = 0; step < PYTHON_BASE_SEQUENCE_LENGTH; step++)
+        {
+            double features[];
+            int barShift = PYTHON_BASE_SEQUENCE_LENGTH - step;
+            if(!BuildNNFeatureVector(symbol, timeframe, features, barShift) ||
+               ArraySize(features) != FEATURE_VECTOR_SIZE)
+                return false;
+
+            double projected[];
+            ArrayResize(projected, PYTHON_BASE_FEATURE_COUNT);
+            for(int i = 0; i < PYTHON_BASE_FEATURE_COUNT; i++)
+                projected[i] = features[i];
+
+            CIndicatorManager* ind = CIndicatorManager::Instance();
+            if(ind == NULL)
+                return false;
+            int hSma200 = ind.GetMAHandle(symbol, timeframe, 200, 0, MODE_SMA, PRICE_CLOSE);
+            int hAtr14 = ind.GetATRHandle(symbol, timeframe, 14);
+            double close = GetCloseAt(symbol, timeframe, barShift);
+            double sma200 = 0.0, atr14 = 0.0;
+            if(!IndicatorValueReady(hSma200, 0, barShift, sma200) ||
+               !IndicatorValueReady(hAtr14, 0, barShift, atr14))
+                return false;
+            if(atr14 <= 1e-9)
+                return false;
+
+            projected[49] = (close - sma200) / (atr14 + 1e-9);
+            projected[55] = 0.0;
+            projected[56] = 1.0;
+
+            for(int i = 0; i < PYTHON_BASE_FEATURE_COUNT; i++)
+            {
+                projected[i] = SanitizeFeature(projected[i]);
+                sequence[step * PYTHON_BASE_FEATURE_COUNT + i] = projected[i];
+            }
+        }
         return true;
     }
 
@@ -812,13 +1151,13 @@ public:
             "logRetLag2Atr", "logRetLag3Atr", "logRetLag5Atr", "logRetLag8Atr", "logRetLag13Atr",
             "zScoreVol20", "rsi14Lag1", "rsi14Lag3", "bbPctBLag1", "bbPctBLag3",
             "zScoreRsi14_20", "zScoreRsi7_20", "macdHistNorm2", "macdLag1Atr", "atrRatio14_5",
-            "zScoreAtr14_20", "logRetLag10", "logRetLag15", "closeVsEma100Atr", "closeVsSma200Atr",
+            "zScoreAtr14_20", "logRetLag10", "logRetLag15", "closeVsSma50Atr", "closeVsSma200Atr",
             "autocorr1_20", "autocorr5_20", "closeVsEma100Atr50", "zScoreVol50", "atrRatio50_14",
             "ofi128", "timeSinceSpike256",
             "pinBarBull", "pinBarBear", "engulfing", "doji", "hammer", "shootingStar", "morningStar", "eveningStar",
             "stochKZone", "stochDZone", "stochSlope", "rsi14Zone", "macdHistSlope"
         };
-        for(int i = 0; i < 65; i++)
+        for(int i = 0; i < FEATURE_VECTOR_SIZE; i++)
         {
             if(i > 0) names += ",";
             names += featureNames[i];

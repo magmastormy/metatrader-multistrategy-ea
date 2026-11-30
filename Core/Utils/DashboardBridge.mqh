@@ -34,13 +34,14 @@ public:
 
    bool              Initialize(const string &endpoint, bool enabled = true,
                                  int pushIntervalSec = 5,
-                                int requestTimeoutMs = 1000, int pushTimeoutMs = 5000);
+                                int requestTimeoutMs = 1000, int pushTimeoutMs = 5000,
+                                const string apiKey = "");
    void              Shutdown();
 
     bool              PushState();
 
-        void              SetHeartbeatCounters(int scans, int signalsGen, int signalsVal,
-                                               int tradesOpened, int spikeEvents);
+        void              SetHeartbeatCounters(ulong scans, ulong signalsGen, ulong signalsVal,
+                                               ulong tradesOpened, ulong spikeEvents);
 
     bool              IsEnabled() const { return m_transport.IsEnabled(); }
     bool              IsConnected() const { return m_transport.IsConnected(); }
@@ -60,6 +61,11 @@ public:
                                 double regimeVolatile, double regimeSpike,
                                 int metaFeatures, int metaCooldown, int metaEarlyStop,
                                 double metaWinRate, double metaAvgConf, int metaSamplesSince);
+
+    void              SetRuntimeData(const string &executionMode, const string &strategiesJson,
+                                     const string &consensusJson, const string &scalpJson)
+                       { m_protocol.SetRuntimeData(executionMode, strategiesJson, consensusJson, scalpJson); }
+    void              ClearAIData() { m_protocol.ClearAIData(); }
 
     void              SetRiskData(double activeRiskPerTrade, double dailyRiskUsed,
                                   double dailyEntryRisk, double dailyMtmLoss,
@@ -88,10 +94,11 @@ CDashboardBridge::~CDashboardBridge()
 
 bool CDashboardBridge::Initialize(const string &endpoint, bool enabled,
                                    int pushIntervalSec,
-                                   int requestTimeoutMs, int pushTimeoutMs)
+                                   int requestTimeoutMs, int pushTimeoutMs,
+                                   const string apiKey)
 {
    return m_transport.Initialize(endpoint, enabled, pushIntervalSec,
-                                 requestTimeoutMs, pushTimeoutMs);
+                                 requestTimeoutMs, pushTimeoutMs, apiKey);
 }
 
 void CDashboardBridge::Shutdown()
@@ -110,8 +117,8 @@ bool CDashboardBridge::PushState()
    return m_transport.FinishPush(stateJson);
 }
 
-void CDashboardBridge::SetHeartbeatCounters(int scans, int signalsGen, int signalsVal,
-                                             int tradesOpened, int spikeEvents)
+void CDashboardBridge::SetHeartbeatCounters(ulong scans, ulong signalsGen, ulong signalsVal,
+                                             ulong tradesOpened, ulong spikeEvents)
 {
    m_health.SetHeartbeatCounters(scans, signalsGen, signalsVal, tradesOpened, spikeEvents);
 }

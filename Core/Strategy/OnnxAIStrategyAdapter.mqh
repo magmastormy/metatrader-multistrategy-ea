@@ -30,6 +30,8 @@ private:
     string          m_lastDecisionReasonTag;
     double          m_minConfidence;
     string          m_scalerWatchPath;
+    string          m_modelContractPath;
+    ulong           m_boundScalerHash;
     ulong           m_voteCount;
     ulong           m_buyVotes;
     ulong           m_sellVotes;
@@ -57,6 +59,20 @@ private:
     bool IsValidConfidence(const double conf) const
     {
         return (conf == conf) && (MathAbs(conf) < 1e308) && conf >= 0.0 && conf <= 1.0;
+    }
+
+    bool ValidateModelBundle(const string context)
+    {
+        CNativeModelContract contract;
+        if(contract.Load(m_modelBuffer, m_brain.GetModelHash(), m_scalerWatchPath, m_modelContractPath))
+        {
+            m_boundScalerHash = contract.GetScalerHash();
+            return true;
+        }
+        string reason = contract.GetReason();
+        PrintFormat("[ONNX-CONTRACT] %s rejected | %s | model=%s scaler=%s contract=%s",
+                    context, reason, m_symbol, m_scalerWatchPath, m_modelContractPath);
+        return false;
     }
 
     void RecordDirectionPrediction(ENUM_TRADE_SIGNAL signal)
@@ -127,6 +143,8 @@ public:
         m_lastDecisionReasonTag = "ONNX_UNSET";
         m_minConfidence = 0.50;
         m_scalerWatchPath = "Resources\\scaler.bin";
+        m_modelContractPath = "Resources\\model.contract.txt";
+        m_boundScalerHash = 0;
         m_voteCount = 0;
         m_buyVotes = 0;
         m_sellVotes = 0;
@@ -162,18 +180,27 @@ public:
         m_hasCachedSignal = false;
         m_cachedSignal = TRADE_SIGNAL_NONE;
         m_cachedConfidence = 0.0;
-        if(!m_brain.Init(m_modelBuffer))
+        if(!m_brain.IsLoaded() && !m_brain.Init(m_modelBuffer))
         {
             m_lastDecisionReasonTag = "ONNX_MODEL_UNAVAILABLE";
             return false;
         }
-
-        // Live-only: no shadow/hot-swap model watch (removed 2026-08-14).
-        // Initialize feature pipeline
+        if(!ValidateModelBundle("Init"))
+        {
+            m_lastDecisionReasonTag = "ONNX_MODEL_CONTRACT_INVALID";
+            return false;
+        }
         if(m_featurePipeline == NULL)
         {
             m_featurePipeline = new CFeaturePipelineONNX(m_scalerWatchPath);
             m_ownsPipeline = true;
+        }
+        if(m_featurePipeline == NULL || !m_brain.IsLoaded() ||
+           !m_featurePipeline.IsReady() ||
+           m_featurePipeline.GetScalerHash() != m_boundScalerHash)
+        {
+            m_lastDecisionReasonTag = "ONNX_INITIALIZATION_FAILED";
+            return false;
         }
         m_lastDecisionReasonTag = "ONNX_INITIALIZED";
         return true;
@@ -196,23 +223,42 @@ public:
     // Initialize AI model with symbol/timeframe/risk manager after factory creation
     virtual bool InitializeAI(const string symbol, const ENUM_TIMEFRAMES timeframe, void* unifiedRiskManager) override
     {
-        // The catalog path calls only this, never Init(), so m_brain.Init's own diagnostic cannot run
-        // here - without this branch the only trace was "[AI-MODE]... initialization failed", which reads
-        // like a corrupt model even when no model bytes were ever supplied.
-        if(m_brain.IsLoaded())
+        if(!m_brain.IsLoaded() && !m_brain.Init(m_modelBuffer))
         {
-            m_symbol = symbol;
-            m_timeframe = timeframe;
-            m_lastDecisionReasonTag = "ONNX_AI_INITIALIZED";
-            return true;
+            if(ArraySize(m_modelBuffer) <= 0)
+                PrintFormat("[ONNX] %s | no model bytes supplied | g_onnxModel is empty, so the strategy cannot load a session regardless of the model file", symbol);
+            else
+                PrintFormat("[ONNX] %s | model bytes present (%d) but session initialization failed | expected_shape=[1,%d,%d]",
+                            symbol, ArraySize(m_modelBuffer), ONNX_SEQ_LEN, ONNX_FEAT_DIM);
+            m_lastDecisionReasonTag = "ONNX_AI_INIT_FAILED";
+            return false;
         }
-        if(ArraySize(m_modelBuffer) <= 0)
-            PrintFormat("[ONNX] %s | no model bytes supplied | g_onnxModel is empty, so the strategy cannot load a session regardless of the model file", symbol);
-        else
-            PrintFormat("[ONNX] %s | model bytes present (%d) but no session loaded | expected_shape=[1,%d,%d]",
-                        symbol, ArraySize(m_modelBuffer), ONNX_SEQ_LEN, ONNX_FEAT_DIM);
-        m_lastDecisionReasonTag = "ONNX_AI_INIT_FAILED";
-        return false;
+        if(!m_brain.IsLoaded())
+        {
+            m_lastDecisionReasonTag = "ONNX_AI_INIT_FAILED";
+            return false;
+        }
+        if(!ValidateModelBundle("InitializeAI"))
+        {
+            m_lastDecisionReasonTag = "ONNX_MODEL_CONTRACT_INVALID";
+            return false;
+        }
+        if(m_featurePipeline == NULL)
+        {
+            m_featurePipeline = new CFeaturePipelineONNX(m_scalerWatchPath);
+            m_ownsPipeline = true;
+        }
+        if(m_featurePipeline == NULL || !m_brain.IsLoaded() ||
+           !m_featurePipeline.IsReady() ||
+           m_featurePipeline.GetScalerHash() != m_boundScalerHash)
+        {
+            m_lastDecisionReasonTag = "ONNX_FEATURE_PIPELINE_UNAVAILABLE";
+            return false;
+        }
+        m_symbol = symbol;
+        m_timeframe = timeframe;
+        m_lastDecisionReasonTag = "ONNX_AI_INITIALIZED";
+        return true;
     }
 
     virtual ENUM_TRADE_SIGNAL GetSignal(double &confidence) override
@@ -241,8 +287,7 @@ public:
 
         datetime currentBarTime = (m_symbol == "") ? 0 : iTime(m_symbol, m_timeframe, 0);
         datetime cacheNow = TimeCurrent();
-        if(m_hasCachedSignal && currentBarTime > 0 && currentBarTime == m_cacheBarTime &&
-           m_cacheRefreshTime > 0 && (cacheNow - m_cacheRefreshTime) < 10)
+        if(m_hasCachedSignal && currentBarTime > 0 && currentBarTime == m_cacheBarTime)
         {
             confidence = m_cachedConfidence;
             LogVoteHeartbeat();
@@ -250,9 +295,9 @@ public:
         }
 
         m_voteCount++;
-        double features[];
-        // Use feature pipeline instead of direct builder calls
-        if(m_featurePipeline == NULL || !m_featurePipeline.BuildFeatures(m_symbol, m_timeframe, features, 1))
+        double sequence[];
+        if(m_featurePipeline == NULL ||
+           !m_featurePipeline.BuildSequence(m_symbol, m_timeframe, sequence, ONNX_SEQ_LEN))
         {
             m_noneVotes++;
             m_lastDecisionReasonTag = "ONNX_FEATURES_UNAVAILABLE";
@@ -260,7 +305,7 @@ public:
             return TRADE_SIGNAL_NONE;
         }
 
-        m_brain.PushFeatures(features, ArraySize(features));
+        m_brain.SetSequence(sequence, ArraySize(sequence));
 
         // Gate on readiness FIRST (buffer not yet full = warmup, not an error).
         // Only attempt inference once the rolling window is full; a failure
@@ -395,7 +440,7 @@ public:
             return baseWeight * 0.50;  // Moderate bias: 50% penalty
         return baseWeight * 0.70;      // Mild bias: 30% penalty
     }
-    virtual bool ValidateParameters(void) override { return m_brain.IsLoaded(); }
+    virtual bool ValidateParameters(void) override { return m_featurePipeline != NULL && m_featurePipeline.IsReady() && m_brain.IsLoaded(); }
 
         virtual bool ValidateRiskManagerInjection(void) const override
         {
@@ -440,9 +485,14 @@ public:
         return 1.0 - m_brain.GetConfidence();
     }
 
+    virtual bool IsStrategyHealthy(void) const override
+    {
+        return m_enabled && IsModelHealthy();
+    }
+
     virtual bool IsModelHealthy(void) const override
     {
-        return m_brain.IsLoaded();
+        return m_featurePipeline != NULL && m_featurePipeline.IsReady() && m_brain.IsLoaded();
     }
 
     virtual bool IsTraining(void) const override

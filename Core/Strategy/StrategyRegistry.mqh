@@ -15,6 +15,7 @@ struct SStrategyDescriptor
     bool modeEnabled;
     bool registered;
     bool initialized;
+    bool healthy;
     bool mandatory;
     double weight;
     string failReason;
@@ -28,6 +29,7 @@ struct SStrategyDescriptor
         modeEnabled = false;
         registered = false;
         initialized = false;
+        healthy = false;
         mandatory = false;
         weight = 1.0;
         failReason = "";
@@ -137,6 +139,7 @@ public:
         m_descriptors[index].weight = MathMax(0.0, weight);
         m_descriptors[index].registered = false;
         m_descriptors[index].initialized = false;
+        m_descriptors[index].healthy = false;
         m_descriptors[index].failReason = "";
         m_descriptors[index].modeEnabled = (inputEnabled && IsModePermissiveForStrategy(isAI));
         m_lastRefreshTime = TimeCurrent();
@@ -162,12 +165,29 @@ public:
         return true;
     }
 
-    bool IsStrategyActive(const string name) const
+    bool IsStrategyEligible(const string name) const
     {
         int index = FindIndexByName(name);
         if(index < 0)
             return false;
         return m_descriptors[index].modeEnabled;
+    }
+
+    bool IsStrategyInitialized(const string name) const
+    {
+        int index = FindIndexByName(name);
+        if(index < 0)
+            return false;
+        return m_descriptors[index].registered && m_descriptors[index].initialized;
+    }
+
+    bool IsStrategyActive(const string name) const
+    {
+        int index = FindIndexByName(name);
+        if(index < 0)
+            return false;
+        return IsStrategyEligible(name) && IsStrategyInitialized(name) &&
+               m_descriptors[index].healthy;
     }
 
     bool GetDescriptor(const int index, SStrategyDescriptor &descriptor) const
@@ -193,21 +213,58 @@ public:
         if(index < 0)
             return false;
         m_descriptors[index].registered = ok;
-        m_descriptors[index].initialized = ok;
+        m_descriptors[index].healthy = false;
+        if(!ok)
+            m_descriptors[index].initialized = false;
         m_descriptors[index].failReason = ok ? "" : failReason;
+        return true;
+    }
+
+    bool MarkInitialized(const string name, const bool initialized, const string failReason = "")
+    {
+        int index = FindIndexByName(name);
+        if(index < 0)
+            return false;
+        m_descriptors[index].initialized = initialized;
+        m_descriptors[index].healthy = false;
+        if(!initialized && failReason != "")
+            m_descriptors[index].failReason = failReason;
+        return true;
+    }
+
+    bool MarkHealthy(const string name, const bool healthy, const string failReason = "")
+    {
+        int index = FindIndexByName(name);
+        if(index < 0)
+            return false;
+        m_descriptors[index].healthy = healthy;
+        if(!healthy && failReason != "")
+            m_descriptors[index].failReason = failReason;
         return true;
     }
 
     int GetDescriptorCount() const { return ArraySize(m_descriptors); }
 
-        int Count() const { return GetDescriptorCount(); }
+    int Count() const { return GetDescriptorCount(); }
 
-        int GetActiveCount() const
+    int GetEligibleAICount() const
     {
         int total = 0;
         for(int i = 0; i < ArraySize(m_descriptors); i++)
         {
-            if(m_descriptors[i].modeEnabled)
+            if(m_descriptors[i].modeEnabled && m_descriptors[i].isAI)
+                total++;
+        }
+        return total;
+    }
+
+    int GetActiveCount() const
+    {
+        int total = 0;
+        for(int i = 0; i < ArraySize(m_descriptors); i++)
+        {
+            if(m_descriptors[i].modeEnabled && m_descriptors[i].registered &&
+               m_descriptors[i].initialized && m_descriptors[i].healthy)
                 total++;
         }
         return total;
@@ -218,7 +275,8 @@ public:
         int total = 0;
         for(int i = 0; i < ArraySize(m_descriptors); i++)
         {
-            if(m_descriptors[i].modeEnabled && !m_descriptors[i].isAI)
+            if(m_descriptors[i].modeEnabled && m_descriptors[i].registered &&
+               m_descriptors[i].initialized && m_descriptors[i].healthy && !m_descriptors[i].isAI)
                 total++;
         }
         return total;
@@ -229,7 +287,8 @@ public:
         int total = 0;
         for(int i = 0; i < ArraySize(m_descriptors); i++)
         {
-            if(m_descriptors[i].modeEnabled && m_descriptors[i].isAI)
+            if(m_descriptors[i].modeEnabled && m_descriptors[i].registered &&
+               m_descriptors[i].initialized && m_descriptors[i].healthy && m_descriptors[i].isAI)
                 total++;
         }
         return total;
@@ -253,7 +312,20 @@ public:
 
         for(int i = 0; i < ArraySize(m_descriptors); i++)
         {
-            string state = m_descriptors[i].modeEnabled ? "ACTIVE" : (m_descriptors[i].inputEnabled ? "MODE_OFF" : "DISABLED");
+            string state = "DISABLED";
+            if(m_descriptors[i].modeEnabled)
+            {
+                if(!m_descriptors[i].registered)
+                    state = (m_descriptors[i].failReason != "") ? "FAILED" : "ELIGIBLE";
+                else if(!m_descriptors[i].initialized)
+                    state = "INITIALIZING";
+                else if(!m_descriptors[i].healthy)
+                    state = "UNHEALTHY";
+                else
+                    state = "ACTIVE";
+            }
+            else if(m_descriptors[i].inputEnabled)
+                state = "MODE_OFF";
             report += StringFormat(" | %s:%s@%.2f", m_descriptors[i].name, state, m_descriptors[i].weight);
         }
         return report;

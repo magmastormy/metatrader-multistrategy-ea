@@ -318,15 +318,16 @@ public:
             {
                double slDist = atr * m_config.slAtrMultiplier;
                double slPips = slDist / point;
-               baseLot = m_positionSizer.CalculatePositionSize(
-                           symbol, slPips, 0.60);
+               SPositionSizingParams sizingParams = m_positionSizer.GetParameters();
+               baseLot = m_positionSizer.CalculatePositionSizeWithRisk(
+                           symbol, slPips, sizingParams.riskPercent, 0.60);
             }
          }
 
          if(baseLot <= 0.0)
          {
-            double minLot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
-            baseLot = (minLot > 0.0) ? minLot : 0.01;
+            PrintFormat("[GRID-RECOVERY] Risk sizing unavailable for %s -> grid level refused", symbol);
+            return false;
          }
 
          m_symbolStates[idx].baseLotSize = baseLot;

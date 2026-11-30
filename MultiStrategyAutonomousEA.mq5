@@ -15,6 +15,8 @@
 #include "Core/Utils/StructuredLogger.mqh"
 #include "Core/Config/SharedEAInputs.mqh"
 
+#resource "Resources\\model.onnx" as uchar model_resource[]
+
 CStructuredLogger g_structLog;
 
 // L2-001: Global shutdown flag to prevent OnTimer accessing resources during deinit
@@ -52,13 +54,13 @@ input bool     InpEnableLiquiditySweep = true;
 input bool     InpEnableRangeCompression = true;
 
 input group "AI/ML - Master Toggles";
-input bool     InpEnableAIMode = true;
-input bool     InpEnableNeuralNetwork = true;
-input bool     InpEnableTransformer = true;
-input bool     InpEnableEnsemble = true;
-input bool     InpEnableOnnxAI = true;
-input bool     InpEnablePythonBridgeAI = true;
-input ENUM_PYTHON_BRIDGE_MODE InpPythonBridgeMode = PYTHON_BRIDGE_OBSERVE;
+input bool     InpEnableAIMode = false;
+input bool     InpEnableNeuralNetwork = false;
+input bool     InpEnableTransformer = false;
+input bool     InpEnableEnsemble = false;
+input bool     InpEnableOnnxAI = false;
+input bool     InpEnablePythonBridgeAI = false;
+input ENUM_PYTHON_BRIDGE_MODE InpPythonBridgeMode = PYTHON_BRIDGE_OFF;
 
 input group "Momentum Scalping";
 input bool     InpEnableMomentumScalping = true;
@@ -565,12 +567,10 @@ bool ValidateInputs()
     // --- AI dependency validation (L7-011) ---
     if(InpEnableOnnxAI)
     {
-        // g_onnxModel is the only source the adapter ever receives, and no line in the tree writes it, so
-        // this answers directly instead of telling the operator to go check the build.
         if(ArraySize(g_onnxModel) > 0)
             PrintFormat("[VALIDATION] OK: InpEnableOnnxAI=true | model bytes=%d", ArraySize(g_onnxModel));
         else
-            Print("[VALIDATION] WARNING: InpEnableOnnxAI=true but g_onnxModel is empty - no #resource feeds it, so ONNX AI cannot vote on any symbol");
+            Print("[VALIDATION] WARNING: InpEnableOnnxAI=true but the compiled model resource is empty; ONNX AI cannot vote");
     }
     
     if(InpEnablePythonBridgeAI)
@@ -579,10 +579,7 @@ bool ValidateInputs()
     }
     
     if(InpEnableStatisticalArbitrage && InpPythonBridgeMode == PYTHON_BRIDGE_OFF)
-    {
-        Print("[VALIDATION] ERROR: InpEnableStatisticalArbitrage requires InpPythonBridgeMode != PYTHON_BRIDGE_OFF");
-        valid = false;
-    }
+        Print("[VALIDATION] WARNING: Statistical arbitrage ignored because the Python bridge is OFF; traditional strategies remain available");
     
     if(InpEnableAIMode && !InpEnableNeuralNetwork && !InpEnableTransformer && !InpEnableEnsemble && !InpEnableOnnxAI && !InpEnablePythonBridgeAI)
     {
@@ -625,13 +622,14 @@ bool ValidateInputs()
         bool hasSynthetics = false;
         bool hasForex = false;
         string tempSymbols = InpSymbolsToTrade;
-        StringReplace(tempSymbols, " ", "");
         int start = 0;
         while(start < StringLen(tempSymbols))
         {
             int comma = StringFind(tempSymbols, ",", start);
             if(comma < 0) comma = StringLen(tempSymbols);
             string sym = StringSubstr(tempSymbols, start, comma - start);
+            StringTrimLeft(sym);
+            StringTrimRight(sym);
             if(sym != "")
             {
                 if(IsSyntheticIndexSymbolName(sym))
@@ -670,13 +668,14 @@ bool ValidateInputs()
         
             // Check IOC/FOK support for all symbols
             string temp = InpSymbolsToTrade;
-            StringReplace(temp, " ", "");
             start = 0;
             while(start < StringLen(temp))
             {
                 int comma = StringFind(temp, ",", start);
                 if(comma < 0) comma = StringLen(temp);
                 string sym = StringSubstr(temp, start, comma - start);
+                StringTrimLeft(sym);
+                StringTrimRight(sym);
                 if(sym != "")
                 {
                     // Select symbol if needed
@@ -838,6 +837,10 @@ bool ValidateInputs()
 // Expert Advisor Initialization
     int OnInit()
 {
+        if(!ValidateAutomationDemoGuard())
+            return INIT_FAILED;
+
+        ArrayCopy(g_onnxModel, model_resource);
     // L7-001: Validate all inputs first
         if(!ValidateInputs())
         {
@@ -921,7 +924,14 @@ bool ValidateInputs()
     
                     // L10-007: Replay async trade requests from persistence (restart recovery)
                     g_orchestrator.GetTradeManager().ReplayAsyncTradeRequests();
-    
+                    if(!g_orchestrator.RestoreAsyncRiskReservations())
+                    {
+                        Print("[CRITICAL] Async ownership recovery incomplete - EA will not start");
+                        delete g_orchestrator;
+                        g_orchestrator = NULL;
+                        return INIT_FAILED;
+                    }
+
                     // L10-012: Restore engine states from open positions
                     RestoreEngineStates();
     
@@ -969,6 +979,8 @@ void OnDeinit(const int reason)
 // Timer Handler
 void OnTimer()
 {
+    if(!ValidateAutomationDemoRuntime())
+        return;
     // L2-001: Early exit during shutdown to prevent accessing invalid resources
     if(g_shuttingDown)
         return;
@@ -1009,6 +1021,8 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
 // Expert Advisor Tick Handler
 void OnTick()
 {
+    if(!ValidateAutomationDemoRuntime())
+        return;
     if(g_orchestrator != NULL && g_orchestrator.GetSystemInitialized())
     {
         g_orchestrator.OnTick();

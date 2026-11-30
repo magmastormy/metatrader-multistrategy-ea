@@ -73,6 +73,11 @@ public:
         m_scanCostSamples++;
     }
 
+    ulong GetScansAttempted() const      { return m_scansAttempted; }
+    ulong GetSignalsGenerated() const    { return m_signalsGenerated; }
+    ulong GetSignalsValidated() const    { return m_signalsValidated; }
+    ulong GetSignalsSent() const         { return m_signalsSent; }
+    ulong GetSyntheticSpikeEvents() const { return m_syntheticSpikeEvents; }
     ulong GetScanCostSamples() const { return m_scanCostSamples; }
     ulong GetScanCostMaxUs()   const { return m_scanUsMax; }
     ulong GetScanCostAvgUs()   const { return (m_scanCostSamples > 0) ? (m_scanUsTotal / m_scanCostSamples) : 0; }

@@ -467,6 +467,11 @@ public:
         return m_ensemble.GetUncertainty();
     }
 
+    virtual bool IsStrategyHealthy(void) const override
+    {
+        return m_enabled && IsModelHealthy();
+    }
+
     virtual bool IsModelHealthy(void) const override
     {
         return (m_modelA != NULL || m_modelB != NULL) && m_modelsInitialized;

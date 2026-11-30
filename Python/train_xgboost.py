@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from train_common import export_onnx, load_split_full, report_trained_model, save_train_meta
+from train_common import export_onnx, load_split_with_label_ends, report_trained_model, save_train_meta
 
 
 def main() -> None:
@@ -21,7 +21,7 @@ def main() -> None:
     except ImportError as exc:  # pragma: no cover
         raise SystemExit("xgboost is required for train_xgboost.py") from exc
 
-    X_tr, X_va, X_te, y_tr, y_va, y_te, ts_tr, ts_va, ts_te, metadata = load_split_full(
+    X_tr, X_va, X_te, y_tr, y_va, y_te, ts_tr, ts_va, ts_te, label_end_tr, _label_end_va, _label_end_te, metadata = load_split_with_label_ends(
         args.csv, seq_len=args.seq_len, k=args.k, vert=args.vert
     )
 
@@ -47,15 +47,17 @@ def main() -> None:
 
     pkl_output = args.pkl_output or str(Path(args.output).with_suffix(".pkl"))
     report_trained_model(model, X_te, y_te, pkl_output, "xgboost", metadata)
-    save_train_meta(pkl_output, ts_tr, ts_va, seq_len=args.seq_len, k=args.k, vert=args.vert)
+    save_train_meta(pkl_output, ts_tr, ts_va, train_label_end=label_end_tr, seq_len=args.seq_len, k=args.k, vert=args.vert)
 
-    export_onnx(
+    exported = export_onnx(
         "xgboost",
         model,
         args.output,
         X_tr.shape[1],
         "xgboost_trading",
     )
+    if exported:
+        save_train_meta(args.output, ts_tr, ts_va, train_label_end=label_end_tr, seq_len=args.seq_len, k=args.k, vert=args.vert)
 
 
 if __name__ == "__main__":

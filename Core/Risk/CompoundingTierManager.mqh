@@ -593,7 +593,8 @@ public:
 
 // Feeds [COMPOUNDING-TIER-HEARTBEAT] through DiagnosticsManager. "next_milestone" is the tier's equity ceiling and
 // "balance" is previous equity - neither is the growth milestone CheckMilestone reports
-        string GetHeartbeatString() const
+        string GetHeartbeatString(const double effectiveRiskPercent,
+                                  const double effectiveMaxDrawdownPercent) const
         {
             if(m_currentTierIndex < 0 || m_currentTierIndex >= m_tierCount)
                 return "UNINITIALIZED";
@@ -603,9 +604,10 @@ public:
             double nextMilestone = tier.maxEquity;
             double distToNext = nextMilestone - currentBalance;
 
-            return StringFormat("tier=%s | balance=%.2f | next_milestone=%.2f | dist_to_next=%.2f | risk=%.1f%% | maxdd=%.1f%%",
+            return StringFormat("tier=%s | balance=%.2f | next_milestone=%.2f | dist_to_next=%.2f | effective_risk=%.2f%% | effective_maxdd=%.2f%% | tier_risk=%.1f%% | tier_maxdd=%.1f%%",
                                 GetTierName(m_currentTierIndex), currentBalance, nextMilestone,
-                                distToNext, tier.riskPerTradeOverride, tier.drawdownCriticalOverride);
+                                distToNext, effectiveRiskPercent, effectiveMaxDrawdownPercent,
+                                tier.riskPerTradeOverride, tier.drawdownCriticalOverride);
         }
 
         bool IsInitialized() const { return m_initialized; }

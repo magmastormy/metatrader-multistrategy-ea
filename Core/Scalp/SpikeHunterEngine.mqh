@@ -57,8 +57,8 @@ private:
    void InitializeSymbolState(int idx, const string symbol) { m_detector.InitializeSymbolState(idx, symbol); }
 
 // Detection layers 1-3 and confluence count
-   void UpdateTickVelocity(int idx) { m_detector.UpdateTickVelocity(idx); }
-   void UpdateDirectionAccumulation(int idx, double bid) { m_detector.UpdateDirectionAccumulation(idx, bid); }
+   void UpdateTickVelocity(int idx, datetime tickTime) { m_detector.UpdateTickVelocity(idx, tickTime); }
+   void UpdateDirectionAccumulation(int idx, double bid, datetime tickTime) { m_detector.UpdateDirectionAccumulation(idx, bid, tickTime); }
    void UpdateATRCompression(int idx) { m_detector.UpdateATRCompression(idx); }
    int  CountConfluence(int idx) const { return m_detector.CountConfluence(idx); }
 
@@ -129,19 +129,21 @@ public:
                   m_totalDetections, m_executor.GetTotalTradesOpened(), m_totalTradesSkipped, m_alerts.GetAlertCount());
    }
 
-// Process a tick for a given symbol - call every tick
-   void ProcessTick(const string symbol, double bid, double ask)
+// Process a broker tick for a given symbol using the broker's event time.
+   bool ProcessTick(const string symbol, double bid, double ask, datetime tickTime)
    {
+      m_executor.ClearLastSubmissionUncertain();
+      m_executor.ClearLastSubmissionAttempted();
       int idx = FindSymbolIndex(symbol);
       if(idx < 0)
-         return;
+         return false;
 
       if(!m_detector.IsSymbolActive(idx))
-         return;
+         return false;
 
       // Update all three detection layers
-      UpdateTickVelocity(idx);
-      UpdateDirectionAccumulation(idx, bid);
+      UpdateTickVelocity(idx, tickTime);
+      UpdateDirectionAccumulation(idx, bid, tickTime);
       UpdateATRCompression(idx);
 
       m_detector.SetConfluenceCount(idx, CountConfluence(idx));
@@ -150,10 +152,12 @@ public:
       if(m_detector.GetConfluenceCount(idx) < GetEffectiveMinConfluence(idx))
       {
          m_detector.LogNearMissDiagnostic(idx);
-         return;
+         return false;
       }
 
       // Spike detected - record detection time for long-term cooldown
+      if(m_detector.IsSymbolInSpikeCooldown(symbol, m_config.spikeCooldownForLongTermMs))
+         return false;
       m_detector.MarkSpikeDetected(idx);
       m_totalDetections++;
 
@@ -163,7 +167,7 @@ public:
          PrintFormat("[SPIKE-HUNT-DETECT] %s confluence=%d/3 but no direction determined - skipping",
                      symbol, m_detector.GetConfluenceCount(idx));
          m_totalTradesSkipped++;
-         return;
+         return false;
       }
 
       string dirStr = (direction == 1) ? "BUY" : "SELL";
@@ -177,10 +181,10 @@ public:
       {
          PrintFormat("[SPIKE-HUNT-SKIP] %s - cooldown or max positions reached", symbol);
          m_totalTradesSkipped++;
-         return;
+         return false;
       }
 
-      OpenSpikeTrade(idx, direction);
+      return OpenSpikeTrade(idx, direction);
    }
 
 // Check if a symbol is in spike cooldown for long-term entries
@@ -196,6 +200,8 @@ public:
    int GetTotalDetections() const { return m_totalDetections; }
 
    int GetTotalTradesOpened() const { return m_executor.GetTotalTradesOpened(); }
+   bool WasLastSubmissionUncertain() const { return m_executor.WasLastSubmissionUncertain(); }
+   bool WasLastSubmissionAttempted() const { return m_executor.WasLastSubmissionAttempted(); }
    int GetTotalTradesSkipped() const { return m_totalTradesSkipped; }
 
    const SSpikeHunterConfig GetConfig() const { return m_config; }

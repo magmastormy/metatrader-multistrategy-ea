@@ -31,9 +31,9 @@ cd /d "%~dp0client"
 call pnpm install --frozen-lockfile 2>nul || call pnpm install
 
 :: Start Python server in background
-echo [3/4] Starting dashboard server on port 8765...
-cd /d "%~dp0server"
-start "EA Dashboard Server" python -m uvicorn Dashboard.server.dashboard_server:app --host 0.0.0.0 --port 8765
+echo [3/4] Starting dashboard server on 127.0.0.1:8765...
+cd /d "%~dp0.."
+start "EA Dashboard Server" python -m uvicorn Dashboard.server.dashboard_server:app --host 127.0.0.1 --port 8765
 
 :: Wait for server to be ready
 timeout /t 2 /nobreak >nul
@@ -41,6 +41,7 @@ timeout /t 2 /nobreak >nul
 :: Start frontend dev server
 echo [4/4] Starting frontend dev server on port 5173...
 cd /d "%~dp0client"
+if defined EA_DASHBOARD_TOKEN set "VITE_EA_DASHBOARD_TOKEN=%EA_DASHBOARD_TOKEN%"
 call pnpm dev
 
 echo.

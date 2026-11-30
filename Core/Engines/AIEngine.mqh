@@ -291,107 +291,11 @@ private:
             string reasoning = "";
             if(ReasonStrategyWeights(regime, currentWeights, reasoning)) {
                 m_lastExternalReasoning = reasoning;
-                LogExternalLLM("REASONING", "strategy-weight commentary captured for " + m_managerSymbols[m], true);
-
-                // ACT ON LLM REASONING: Parse and apply weight adjustments
-                ApplyLLMReasoningToWeights(m_managers[m], reasoning);
+                LogExternalLLM("REASONING", "strategy-weight commentary captured for " + m_managerSymbols[m] + "; advisory only", true);
             } else {
                 LogExternalLLM("REASONING-FAIL", "strategy-weight commentary unavailable for " + m_managerSymbols[m], true);
             }
         }
-    }
-
-    void ApplyLLMReasoningToWeights(CEnterpriseStrategyManager* manager, const string &reasoning) {
-        if(manager == NULL || reasoning == "")
-            return;
-
-        // Expected format: "Increase MOMENTUM weight to 1.5, decrease MEAN_REVERSION to 0.8"
-        // or JSON-like format: {"MOMENTUM": 1.5, "MEAN_REVERSION": 0.8}
-
-        string adjustedReasoning = reasoning;
-        StringToLower(adjustedReasoning);
-
-        // Simple keyword-based parsing
-        string strategies[] = {"momentum", "trend", "supportresistance", "ict", "candlestick", "unicorn", "powerofthree",
-                              "meanreversion", "volatilitybreakout", "fvgscalper", "turtlesoup", "breakerblock",
-                              "nyopengap", "asianrangebreak", "statisticalarbitrage", "liquiditysweep",
-                              "rangecompression", "exitingoptimizer", "kalmanmr", "changepointdetect",
-                              "fourstateregime", "voltargeting", "neuronetwork", "transformer", "ensemble", "onnx"};
-
-        for(int s = 0; s < ArraySize(strategies); s++) {
-            string strat = strategies[s];
-            int pos = StringFind(adjustedReasoning, strat);
-            if(pos >= 0) {
-                string afterStrat = StringSubstr(adjustedReasoning, pos + StringLen(strat));
-                StringTrimLeft(afterStrat);
-
-                // Try to find a number pattern (e.g., "1.5", "0.8", "to 1.2")
-                int numStart = -1;
-                for(int i = 0; i < StringLen(afterStrat); i++) {
-                    ushort c = StringGetCharacter(afterStrat, i);
-                    if((c >= '0' && c <= '9') || c == '.') {
-                        numStart = i;
-                        break;
-                    }
-                }
-
-                if(numStart >= 0) {
-                    string numStr = StringSubstr(afterStrat, numStart);
-                    int numEnd = 0;
-                    for(int i = 0; i < StringLen(numStr); i++) {
-                        ushort c = StringGetCharacter(numStr, i);
-                        if(!((c >= '0' && c <= '9') || c == '.')) {
-                            numEnd = i;
-                            break;
-                        }
-                    }
-                    if(numEnd == 0) numEnd = StringLen(numStr);
-                    numStr = StringSubstr(numStr, 0, numEnd);
-
-                    double newWeight = StringToDouble(numStr);
-                    if(newWeight > 0.0 && newWeight <= 5.0) {
-                        string properName = GetProperStrategyName(strat);
-                        if(properName != "") {
-                            bool success = manager.UpdateStrategyWeight(properName, newWeight);
-                            if(success) {
-                                LogExternalLLM("WEIGHT-APPLIED", StringFormat("Applied LLM weight: %s -> %.2f", properName, newWeight), true);
-                                LogAI(ERROR_LEVEL_INFO, StringFormat("LLM weight adjustment: %s -> %.2f", properName, newWeight));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    string GetProperStrategyName(const string &lowerName) {
-        if(lowerName == "momentum") return "Momentum";
-        if(lowerName == "trend") return "Trend";
-        if(lowerName == "supportresistance") return "Support/Resistance";
-        if(lowerName == "ict") return "Unified ICT";
-        if(lowerName == "candlestick") return "Candlestick";
-        if(lowerName == "unicorn") return "Unicorn Model";
-        if(lowerName == "powerofthree") return "Power of Three";
-        if(lowerName == "meanreversion") return "Mean Reversion";
-        if(lowerName == "volatilitybreakout") return "Volatility Breakout";
-        if(lowerName == "fvgscalper") return "FVG Scalper";
-        if(lowerName == "turtlesoup") return "Turtle Soup";
-        if(lowerName == "breakerblock") return "Breaker Block";
-        if(lowerName == "nyopengap") return "NY Open Gap";
-        if(lowerName == "asianrangebreak") return "Asian Range Break";
-        if(lowerName == "statisticalarbitrage") return "Statistical Arbitrage";
-        if(lowerName == "liquiditysweep") return "Liquidity Sweep";
-        if(lowerName == "rangecompression") return "Range Compression";
-        if(lowerName == "exitingoptimizer") return "Exit Optimizer";
-        if(lowerName == "kalmanmr") return "Kalman MR";
-        if(lowerName == "changepointdetect") return "Changepoint Detect";
-        if(lowerName == "fourstateregime") return "Four State Regime";
-        if(lowerName == "voltargeting") return "Vol Targeting";
-        if(lowerName == "neuronetwork") return "Neural Network AI";
-        if(lowerName == "transformer") return "Transformer AI";
-        if(lowerName == "ensemble") return "Ensemble AI";
-        if(lowerName == "onnx") return "ONNX AI";
-        return "";
     }
 
     void AdaptToPerformance() {

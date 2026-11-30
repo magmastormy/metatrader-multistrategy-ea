@@ -36,6 +36,13 @@ public:
         return (denominator > 0) ? (100.0 * (double)numerator / (double)denominator) : 0.0;
     }
 
+    static string RatioText(const ulong numerator, const ulong denominator)
+    {
+        if(denominator <= 0)
+            return "N/A";
+        return StringFormat("%.1f%%", Ratio(numerator, denominator));
+    }
+
     static void EmitCoreLines(const ulong scansAttempted,
                               const ulong noSignalCount,
                               const ulong validatorRejects,
@@ -66,11 +73,16 @@ public:
                                      CSessionWeightManager* sessionWeightManager,
                                      CSkewStepAnalyzer* skewStepAnalyzer,
                                      CFamilyStrategyWeightMatrix* familyWeightMatrix,
+                                     CUnifiedRiskManager* riskManager,
                                      const string corrId)
     {
+        if(riskManager == NULL)
+            return;
+
         if(compoundingTierManager != NULL && compoundingTierManager.IsInitialized())
         {
-            string diag = compoundingTierManager.GetHeartbeatString();
+            string diag = compoundingTierManager.GetHeartbeatString(riskManager.GetActiveRiskPerTradePercent(),
+                                                                    riskManager.GetEffectiveMaxDrawdown(""));
             CJsonLogger::LogInfo("CompoundingTierHeartbeat", diag, corrId);
             // AGENTS.md §6: [COMPOUNDING-TIER-HEARTBEAT] log signature
             PrintFormat(FMT_COMPOUNDING_TIER_HEARTBEAT, diag);
@@ -174,15 +186,15 @@ public:
 
     static void EmitConversionRates(const ulong windowScans,
                                     const ulong windowGenerated,
-                                    const double rateValidated,
-                                    const double rateSent,
-                                    const double noSignalRate,
+                                    const string rateValidated,
+                                    const string rateSent,
+                                    const string noSignalRate,
                                     const string corrId)
     {
         PrintFormat(FMT_CONVERSION_RATES, windowScans, windowGenerated,
             rateValidated, rateSent, noSignalRate);
         CJsonLogger::LogInfo("ConversionRates",
-            StringFormat("window_scans=%I64u | generated=%I64u | validated=%.1f%% | sent=%.1f%% | no_signal=%.1f%%",
+            StringFormat("window_scans=%I64u | generated=%I64u | validated=%s | sent=%s | no_signal=%s",
                 windowScans, windowGenerated,
                 rateValidated, rateSent, noSignalRate), corrId);
     }

@@ -40,7 +40,6 @@ private:
 
     // Per-symbol, not a function static: one shared slot would let the first symbol to dissent mute the
     // other twelve).
-    datetime m_lastDeadbandFloorLog;
     datetime m_lastAdvisoryLog;
 
     // The lone-voter confidence floor. Kept as a member rather than the bare macro so the operator (and,
@@ -50,7 +49,7 @@ private:
     double m_singleVoterFloor;
 
 public:
-    CConsensusEngine() : m_src(NULL), m_lastDeadbandFloorLog(0), m_lastAdvisoryLog(0),
+    CConsensusEngine() : m_src(NULL), m_lastAdvisoryLog(0),
                          m_singleVoterFloor(SINGLE_VOTER_MIN_CONFIDENCE) {}
 
     // Clamped to [0.50, 0.95]: below 0.50 the floor stops discriminating, above 0.95 it becomes a
@@ -151,8 +150,8 @@ ENUM_TRADE_SIGNAL CConsensusEngine::GetConsensusSignalForSymbolWithConfluenceMod
     return result;
 }
 
-// Strategies are auto-registered before CStrategyRegistry is populated, so this re-applies the
-// registry's active state to the live objects.
+// Reconcile durable registration state with live objects. Runtime health remains a per-vote
+// condition so a temporary model or bridge disconnect does not permanently disable the adapter.
 void CConsensusEngine::SyncEnabledWithRegistry()
 {
     if(m_src == NULL)
@@ -166,16 +165,19 @@ void CConsensusEngine::SyncEnabledWithRegistry()
     for(int i = 0; i < strategyCount; i++)
     {
         string entryName = m_src.GetStrategyName(i);
-        bool registryActive = strategyRegistry.IsStrategyActive(entryName);
-        bool shouldEnable = registryActive;
+        bool registryEligible = strategyRegistry.IsStrategyEligible(entryName);
+        bool registryInitialized = strategyRegistry.IsStrategyInitialized(entryName);
+        IStrategy* strategy = m_src.GetStrategyPtr(i);
+        bool shouldEnable = registryEligible && registryInitialized &&
+                            strategy != NULL && strategy.ValidateParameters();
         if(shouldEnable != m_src.IsStrategyEnabled(i))
         {
             m_src.SetStrategyEnabledFlag(i, shouldEnable);
-            IStrategy* strategy = m_src.GetStrategyPtr(i);
             if(strategy != NULL)
                 strategy.SetEnabled(shouldEnable);
-            PrintFormat("[EnterpriseStrategyManager] Synced strategy %s -> enabled=%s (registry active=%s)",
-                        entryName, shouldEnable ? "true" : "false", registryActive ? "true" : "false");
+            PrintFormat("[EnterpriseStrategyManager] Synced strategy %s -> enabled=%s (eligible=%s initialized=%s)",
+                        entryName, shouldEnable ? "true" : "false",
+                        registryEligible ? "true" : "false", registryInitialized ? "true" : "false");
             synced++;
         }
     }
@@ -287,7 +289,8 @@ bool CConsensusEngine::IsStrategyLiveVoter(const int strategyIndex) const
         return false;
     if(!m_src.IsStrategyLiveVotingEnabled(strategyIndex))
         return false;
-    return true;
+    IStrategy* strategy = m_src.GetStrategyPtr(strategyIndex);
+    return strategy != NULL && strategy.IsStrategyHealthy();
 }
 
 double CConsensusEngine::GetStrategyReliabilityMultiplier(const int strategyIndex) const
@@ -805,27 +808,12 @@ ENUM_TRADE_SIGNAL CConsensusEngine::EvaluateConsensusInternal(const string symbo
 
     if(losingVotes > 0)
     {
-        double totalVotesCastForConflict = winningVotes + losingVotes;
-        double conflictRatio = (totalVotesCastForConflict > 0) ? (double)losingVotes / totalVotesCastForConflict : 0.0;
-        // Votes are integers, so the smallest conflict a scan can express is one dissenter out of the votes
-        // cast. A deadband under that figure is not a tight tolerance, it is a unanimity requirement: on this
-        // roster 1/19 = 0.053 and the live chart input is 0.05, so every single dissent vetoed. The floor
-        // removes exactly that - one dissenter can never veto - and leaves 2+ dissenters under the
-        // operator's own deadband.
-        double finestDissent = (totalVotesCastForConflict > 1) ? (1.0 / totalVotesCastForConflict) : 1.0;
-        double askedDeadband = m_src.GetConflictDeadband();
-        double effectiveDeadband = MathMax(askedDeadband, finestDissent);
-        if(conflictRatio > effectiveDeadband)
+        double conflictRatio = (totalVotesCast > 0) ? (double)losingVotes / totalVotesCast : 0.0;
+        if(conflictRatio > m_src.GetConflictDeadband())
         {
             PrintFormat("[CONSENSUS-VETOED] %s | Conflict ratio %.2f > deadband %.2f | votes %d-%d | intent_id=%s",
-                        symbol, conflictRatio, effectiveDeadband, winningVotes, losingVotes, intentTag);
+                        symbol, conflictRatio, m_src.GetConflictDeadband(), winningVotes, losingVotes, intentTag);
             return TRADE_SIGNAL_NONE;
-        }
-        if(effectiveDeadband > askedDeadband && TimeCurrent() - m_lastDeadbandFloorLog >= 300)
-        {
-            m_lastDeadbandFloorLog = TimeCurrent();
-            PrintFormat("[CONSENSUS-DEADBAND-FLOORED] %s | asked=%.3f enforced=%.3f | votes %d-%d | a deadband under 1/votes_cast demands unanimity",
-                        symbol, askedDeadband, effectiveDeadband, winningVotes, losingVotes);
         }
     }
 

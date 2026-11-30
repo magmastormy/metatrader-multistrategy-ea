@@ -15,6 +15,7 @@ struct SVirtualPosition
     double riskPercent;
     datetime reservedAt;
     int    ttlSeconds;       // Time-to-live in seconds; expired entries are pruned
+    bool   durableOwnership; // Journaled intents require broker reconciliation, never heuristic pruning
 
     SVirtualPosition() :
         ownerTag(""),
@@ -25,7 +26,8 @@ struct SVirtualPosition
         lotSize(0.0),
         riskPercent(0.0),
         reservedAt(0),
-        ttlSeconds(60)
+        ttlSeconds(60),
+        durableOwnership(false)
     {
     }
 };
@@ -62,7 +64,8 @@ public:
         int pruned = 0;
         for(int i = ArraySize(m_positions) - 1; i >= 0; i--)
         {
-            if(m_positions[i].ttlSeconds > 0 &&
+            if(!m_positions[i].durableOwnership &&
+               m_positions[i].ttlSeconds > 0 &&
                m_positions[i].reservedAt > 0 &&
                (now - m_positions[i].reservedAt) > m_positions[i].ttlSeconds)
             {
@@ -140,6 +143,11 @@ public:
             {
                 if(decided[i])
                     continue;
+                if(m_positions[i].durableOwnership)
+                {
+                    decided[i] = true;
+                    continue;
+                }
                 if(sel < 0 || m_positions[i].reservedAt < m_positions[sel].reservedAt)
                     sel = i;
             }
@@ -213,13 +221,27 @@ public:
         return updated;
     }
 
+    bool MarkDurable(const string ownerTag)
+    {
+        bool updated = false;
+        for(int i = ArraySize(m_positions) - 1; i >= 0; i--)
+        {
+            if(m_positions[i].ownerTag != ownerTag)
+                continue;
+            m_positions[i].durableOwnership = true;
+            updated = true;
+        }
+        return updated;
+    }
+
     bool Reserve(const string ownerTag,
                  const string symbol,
                  const ENUM_ORDER_TYPE orderType,
                  const string strategyCluster,
                  const string clusterCode,
                  const double lotSize,
-                 const double riskPercent)
+                 const double riskPercent,
+                 const int ttlSeconds = 60)
     {
         if(ownerTag == "" || symbol == "" || lotSize <= 0.0 || riskPercent <= 0.0)
             return false;
@@ -237,7 +259,8 @@ public:
         m_positions[size].lotSize = lotSize;
         m_positions[size].riskPercent = riskPercent;
         m_positions[size].reservedAt = TimeCurrent();
-        m_positions[size].ttlSeconds = 60;
+        m_positions[size].ttlSeconds = ttlSeconds;
+        m_positions[size].durableOwnership = (ttlSeconds == 0);
         return true;
     }
 

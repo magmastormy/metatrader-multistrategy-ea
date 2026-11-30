@@ -114,8 +114,8 @@ protected:
     virtual void OnRefreshComponents() {}
 
     // Pre-trade risk gate: asks whether the unified manager would allow this signal; confidence is only read, by
-    // the rejection line. reserveBudget=false because a vote is not a send and the lot carried is the broker
-    // minimum. Fails open on a NULL injection, but RegisterStrategy refuses one (StrategyRegistryState.mqh:122).
+    // the rejection line. reserveBudget=false because a vote is not a send. Missing risk authority or an
+    // unmeasurable broker-priced stop rejects the signal.
     bool ValidateWithRiskManager(const STradeValidationRequest &request,
                                  const string tagPrefix,
                                  double &confidence);
@@ -453,11 +453,49 @@ bool CStrategyBase::ValidateWithRiskManager(const STradeValidationRequest &reque
 {
     CUnifiedRiskManager* riskMgr = GetUnifiedRiskManager();
     if(riskMgr == NULL)
-        return true; // No risk manager injected â€?allow trade (backward compat)
+    {
+        SetDecisionReasonTag(tagPrefix + "_RISK_MANAGER_MISSING");
+        return false;
+    }
+
+    STradeValidationRequest sizedRequest = request;
+    double riskCap = riskMgr.GetEffectiveRiskPerTrade(request.symbol);
+    double tradeRisk = riskMgr.CalculateTradeRisk(request.symbol, request.lotSize, request.stopLossPips);
+    double riskDenominator = CRiskMath::GetRiskDenominator();
+    if(sizedRequest.lotSize <= 0.0 || sizedRequest.stopLossPips <= 0.0 ||
+       riskCap <= 0.0 || tradeRisk <= 0.0 || riskDenominator <= 0.0)
+    {
+        SetDecisionReasonTag(tagPrefix + "_RISK_UNMEASURABLE");
+        return false;
+    }
+
+    double proposedRiskPct = (tradeRisk / riskDenominator) * 100.0;
+    if(proposedRiskPct > riskCap)
+    {
+        double cappedLot = sizedRequest.lotSize * (riskCap / proposedRiskPct);
+        double volumeStep = SymbolInfoDouble(request.symbol, SYMBOL_VOLUME_STEP);
+        double brokerMinLot = SymbolInfoDouble(request.symbol, SYMBOL_VOLUME_MIN);
+        if(volumeStep <= 0.0 || brokerMinLot <= 0.0)
+        {
+            SetDecisionReasonTag(tagPrefix + "_RISK_UNMEASURABLE");
+            return false;
+        }
+        cappedLot = NormalizeDouble((long)MathFloor(cappedLot / volumeStep + 1e-9) * volumeStep, 8);
+        if(cappedLot < brokerMinLot)
+        {
+            SetDecisionReasonTag(tagPrefix + "_RISK_LOT_BELOW_MIN");
+            PrintFormat("[%s] Risk-sized lot %.4f is below broker minimum %.4f | cap=%.2f%% proposed=%.2f%%",
+                        tagPrefix, cappedLot, brokerMinLot, riskCap, proposedRiskPct);
+            return false;
+        }
+        PrintFormat("[%s] Risk-sized lot %.4f -> %.4f | risk %.2f%% -> cap %.2f%%",
+                    tagPrefix, sizedRequest.lotSize, cappedLot, proposedRiskPct, riskCap);
+        sizedRequest.lotSize = cappedLot;
+    }
 
     SValidationResult result;
     ZeroMemory(result);
-    result = (*riskMgr).ValidateTradeRequest(request, tagPrefix, "", false);
+    result = (*riskMgr).ValidateTradeRequest(sizedRequest, tagPrefix, "", false);
 
     if(!result.approved)
     {

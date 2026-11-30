@@ -3,6 +3,130 @@
 Batch 300 and later, newest first. Batches 299 and earlier are archived - see the pointer table at the bottom
 of this file. `RUNS_AND_GAINS.md` holds the consolidated measured record; `REMAINING_WORK.md` holds what is open.
 
+## [Unreleased] - 2026-11-28 (batch 300i - cold re-baseline on the edited working tree)
+
+The tree measured here is the uncommitted working copy on top of `2324319` (143 files, +12,611/-17,676):
+the async execution-ownership work, dashboard auth, native70 exporter, optional-AI hardening, and the
+expanded 13-symbol default universe. `sync_files.ps1` ran first, then `sync_and_compile.ps1 -All` reported
+0 errors / 0 warnings for all eight programs. Six cold windows were then executed: every run started with all
+four tester state files deleted, `Model=1`, deposit 10,000, quorum profile 1, risk 1.0/6.0/18.0, lot floor 3.0,
+no lot-to-symbol-budget scaling, and every input that varies - including the eight stop-geometry switches at 0 -
+written explicitly into the `.ini`.
+
+### Reference book (Crash 1000 + Boom 1000), the four factory windows
+
+| window | new tree | balance | fills | pre-edit build | delta |
+|---|---|---|---|---|---|
+| 2026.08.01 -> 08.07 | **+22.999%** | 12,299.89 | 238 | +21.100% / 193 fills | +1.90 pp |
+| 2026.09.01 -> 09.07 | **+22.109%** | 12,210.87 | 218 | +9.770% / 194 fills | +12.34 pp |
+| 2026.09.22 -> 09.28 | **+25.303%** | 12,530.28 | 234 | +39.266% / 194 fills | -13.96 pp |
+| 2026.10.13 -> 10.19 | **+14.650%** | 11,464.99 | 216 | +20.793% / 201 fills | -6.14 pp |
+| mean (4 windows) | **+21.265%** | - | 226.5 | +22.732% | -1.47 pp |
+
+- Mean is 1.47 pp lower but the dispersion collapsed: stdev 4.61 pp across these four windows versus
+  12.22 pp on the pre-edit build. The +39.266% outlier is now +25.303%, and the +9.770% window is now +22.109%.
+- Fills rose about 20% (193-201 -> 216-238 per window). Boom is now a co-payer in all four windows
+  (+1,282.74 / +1,131.37 / +923.51 / +1,122.89) instead of a rounding item; Crash carried
+  +1,017.15 / +1,398.91 / +1,287.36 / +342.10.
+- No window lost money, no run dipped below a 0.5 pp equity drawdown from the 10,000 start
+  (lowest sampled balance 9,949.16), and every run's terminal log ends with
+  `last test passed with result "successfully finished"`.
+
+### The new 13-symbol default, two windows
+
+| window | result | balance | fills |
+|---|---|---|---|
+| 2026.08.01 -> 08.07 | **+1.008%** | 10,100.79 | 294 |
+| 2026.09.22 -> 09.28 | **-3.557%** | 9,644.34 | 292 |
+
+Per symbol (net USD / closes), in the order the runs reported them:
+
+| symbol | 08.01 window | 09.22 window |
+|---|---|---|
+| Crash 1000 Index | +563.00 / 60 | -54.72 / 67 |
+| Boom 1000 Index | +37.06 / 16 | +303.99 / 8 |
+| Jump 25 Index | +40.23 / 20 | +36.92 / 21 |
+| Step Index | +22.56 / 15 | +63.78 / 25 |
+| Jump 10 Index | -189.61 / 89 | -18.83 / 70 |
+| Step Index 200 | -155.12 / 13 | -164.94 / 17 |
+| Volatility 10 (1s) Index | -125.71 / 29 | -120.76 / 20 |
+| Volatility 75 Index | -91.62 / 52 | -401.10 / 64 |
+| EURUSD / AUDUSD / GBPUSD / USDJPY / GBPJPY | 0 fills | 0 fills |
+
+The two symbols that pay are the two that paid before. The six new synthetic rows added 183 and 171 fills
+and a net -562.06 and -705.63 USD. Against the reference book on the same two windows (+22.999% and +25.303%)
+the expanded default is **-22.0 pp and -28.9 pp** - a mean of 25.5 pp lost per window.
+
+`[RISK-LOT-FLOOR]` fired 1,057 times in the 08.01 window and 1,134 times in the 09.22 window, of which
+Jump 10 Index alone accounts for 834 and 853 - that symbol's risk-derived size is under the 3.0 floor almost
+every entry, so its P&L is floor-sized rather than risk-sized.
+
+### Why the five FX legs never trade
+
+In both expanded-universe windows the FX pairs produced **zero fills**, and every FX intent died at the
+same filter:
+
+`[POST-CONSENSUS-FILTER] <symbol> | filter=ofi_readiness | VETO | enabled OFI engine is not warmed up`
+
+- 3,547 vetoes in 08.01 -> 08.07 (GBPJPY 854, USDJPY 831, GBPUSD 727, EURUSD 696, AUDUSD 438)
+- 3,995 vetoes in 09.22 -> 09.28
+
+The gate is `Core/Management/PostConsensusValidator.mqh:352`, which returns `ofi_not_ready` while
+`COrderFlowImbalanceEngine::IsWarmedUp()` (true only when `m_tickCount >= m_slowWindow`) is false. The feed
+that increments the counter is the polled microstructure loop at
+`Core/Orchestration/OrchestratorMathEngineHub.mqh:334-368`, which skips any symbol whose `SymbolInfoTick`
+is stale beyond `maxTickAgeSeconds`, invalid, or unchanged since the previous poll. FX symbols never clear
+that gate in the tester, so no FX intent survives consensus and the pairs are dead weight in the default
+universe until the feed warms. This is a correctness finding, not a tuning finding.
+
+### Harness corrections found this batch
+
+1. The tester agent log is **no longer truncated at the start of each run** on this build: run 2's journal
+   began with run 1's full segment (0.56 GB), run 3 with runs 1-2 (0.86 GB), run 4 with all three (1.12 GB).
+   Parse the last run only (`seg2.py` does); the old `segment-by-offset` driver logic raises on this build.
+2. Wall clock per 7-day window is now 32.7-48.1 min (mean 40.7) versus 19-36 min pre-edit, with journals of
+   0.29-1.12 GB. `InpLogVerbosity=3` on this build emits far more lines (a 13-symbol window is ~10 GB of log
+   over six runs).
+3. The terminal profile still has the EA attached to a GBPJPY,H1 chart, so the live demo instance trades
+   inside the same terminal while the tester runs; the `Trades` lines in the terminal log during a run are
+   demo fills, not backtest fills. Wall clock includes that contention, so window timings are not comparable
+   across sessions.
+4. The previously documented rules still hold: write every varying input explicitly into the `.ini`
+   (omitted keys inherit the last run's value), `.set` string inputs must be plain values, and swap `ToDate`
+   before `FromDate`.
+
+## [Unreleased] - 2026-11-27 (broker-native mixed default universe)
+
+- The main EA now defaults to Crash 1000, Boom 1000, two volatility, two jump, two step, and five requested FX symbols. Manual instrument discovery uses suffix-free broker-native names; legacy `.0` user inputs still normalize for compatibility.
+- Native70 export now resumes valid legacy v3 metadata without weakening exact v4 schedule checks, keeps closed bars in the open-ended current chunk, excludes the forming bar, and caps current-day tick synchronization at available time instead of waiting for future ticks.
+- The exporter opens temporary per-symbol H1 charts to synchronize broker history and processes newest chunks round-robin across all 13 configured symbols. This avoids delaying FX coverage behind slow older synthetic tick history while preserving resume signatures and the hard byte cap.
+- Canonical Colab/Kaggle notebooks and deployment handoffs now use the escaped terminal-local MQL5 resource form `Resources\\model.onnx`; every fallback preflight accepts the exact zero-padded `feature_00..feature_69` native schema. Both EA entry points compile with 0 errors and 0 warnings, and all 356 Python regressions pass.
+- Native ONNX validation now requires the exact batch dimensions `[1,60,70]` and `[1,3]`, not merely matching suffixes.
+- Legacy neural online training, pseudo-labeling, and weight mutation default off. The registry no longer forces learning on, and the weight-mutation gate now covers every currently audited inference-affecting mutation path, including the private training-buffer insertion helper.
+- Interrupted native exports can be finalized into a conservative verified partial manifest. Finalization requires an explicit end date matching the exporter's stable chunk schedule, rejects active temporary writes, publishes atomically on the same volume, verifies every chunk, and restores the prior manifest on failure.
+- The verified broker snapshot contains 139 chunks, 272,871 rows, and 280,898,634 bytes across all 13 configured symbols. It is partial for every symbol; the five FX symbols currently have one 55-row chunk each. No model was trained or deployed.
+- Export completion metadata is staged before CSV publication, incomplete broker history is reported truthfully, and the aggregate CSV/metadata/temporary-file budget remains capped at exactly 40,000,000,000 bytes. Full-universe broker coverage remains partial where history or native tick features are unavailable.
+- Historical cold-window results measured narrower synthetic universes and do not establish performance for the expanded default. Existing attached EA instances may retain previously saved input values until reset or edited.
+
+## [Unreleased] - 2026-11-26 (execution ownership and optional-AI hardening)
+
+- Synchronous market sends now require a durable PREPARED intent before `OrderSend`; uncertain outcomes retain reservation ownership until exact broker reconciliation. Definite failures are tombstoned durably before release.
+- Async replay accepts only supported journal schemas, enforces immutable identity and legal lifecycle transitions, rejects inconsistent terminal evidence, and restores reservations without expiry. Aggregate fill volume/value comes from broker entry deals, not `MqlTradeResult`.
+- New async orders carry a deterministic broker comment (`AT:` plus two 32-bit hashes) derived from the stable idempotency key. It fits the broker's 31-character limit and supports unique anonymous-order recovery; legacy `AsyncTrade` comments retain conservative matching.
+- Synchronous comments are normalized to 31 characters before durable preparation and send. Both EA entry points now forward deal additions to scalp reconciliation.
+- Python Bridge recovery no longer waits for dashboard readiness. ONNX health requires both a loaded model and a usable feature pipeline; AI-only startup requires a healthy enabled live voter. Missing raw history or indicator buffers causes abstention instead of synthetic neutral inputs.
+- AI adapters are opt-in, active-only, and dynamically health-gated. Traditional strategies remain independent of Python, ONNX, and external AI. AI-only startup fails closed when no healthy enabled live voter exists.
+- Python Bridge and local MT5 ONNX now have separate deployment contracts: 60 x 57 projected bridge features versus 60 x 70 native ONNX features. Exported feature columns must be contiguous and match the explicit target; raw OHLCV cannot substitute for native tick-derived training inputs.
+- Python feature parity repairs cover historical ATR normalization, lagged MACD, SMA50 feature 48, real-OHLC ATR normalization, non-circular lags, warm-up ATR backfill, and conservative stop-first triple-barrier ties. Final and CPCV fold scalers now fit the feature axis rather than timestep-feature columns.
+- Removed five proven-dead Python modules after repository-wide consumer checks: `sync_mql5_v2.py`, `training_core.py`, `derpp_buffer.py`, `regime_detector.py`, and `turbulence.py`. The self-contained `mql5_v2.py` retains its own tested regime/turbulence implementation and was not replaced by those modules.
+- Added a regression proving synchronous retries receive fresh request/idempotency identities while duplicate suppression remains active for the same submission.
+- Dashboard access now supports a configured HTTP token and browser-compatible WebSocket subprotocol authentication, validates Host/Origin, bounds request bodies and sends, rejects malformed consensus data, and survives log replacement, truncation, same-size rewrites, and split UTF-16 reads. The launcher forwards the dashboard token to Vite; the EA now forwards `InpDashboardApiKey` without logging payload previews.
+- Active neural checkpoint loading is transactional: parse into an isolated instance, reject invalid sample counts and inexact footer lengths, verify checksum and weights, then install state. Cold start resets model state before saving; the isolated loader's terminal stack/memory behavior remains unmeasured.
+- Python Bridge HTTP requests now forward `InpPythonBridgeAuthToken` as a Bearer token matching server `ZMQ_AUTH_TOKEN`, reject header-injection characters, and keep the token out of logs. Blank-token local compatibility remains explicit.
+- Generated Colab family and universal stacker cells are syntax-valid and use the exact-allowlist safe pickle loader. Protocol-4 non-contiguous NumPy arrays round-trip through the supported reconstruction globals; every generated pure-Python notebook cell is now compile-checked.
+- Verification: 231 Python tests pass with one existing skip. The standalone notebook smoke reports 56/56 checks passed and ONNX/PyTorch numerical parity within tolerance. Both EA entry points compile with 0 errors and 0 warnings, the 315-header all-in-one sweep reports 0 errors and 0 warnings, and the dashboard production build succeeds. Full frontend lint still reports pre-existing React-hook and regex-escape findings outside the WebSocket change; that hook is lint-clean. The synthetic CPCV deployment gate still fails and is not trading-performance evidence.
+- No live-broker crash/restart reconciliation or new profitability backtest was performed in this remediation.
+
 ## [Unreleased] - 2026-11-25 (batch 300g - three stop-geometry arms measured: all three rejected, two were inert)
 
 ### The three switches, all default-off

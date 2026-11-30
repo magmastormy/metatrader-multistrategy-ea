@@ -4,6 +4,14 @@
 #ifndef AI_CONFIG_MQH
 #define AI_CONFIG_MQH
 
+//--- Python universal model contract
+#ifndef PYTHON_BASE_FEATURE_COUNT
+#define PYTHON_BASE_FEATURE_COUNT     57
+#endif
+#ifndef PYTHON_BASE_SEQUENCE_LENGTH
+#define PYTHON_BASE_SEQUENCE_LENGTH   60
+#endif
+
 //--- Transformer defaults
 #ifndef AI_DEFAULT_DMODEL
 #define AI_DEFAULT_DMODEL        32

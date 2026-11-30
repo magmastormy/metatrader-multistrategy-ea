@@ -1,17 +1,11 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
-import type { EAState, LogEntry, WSMessage } from '../types/ea-state';
+import type { EAState, LogEntry, WSMessage, AlertEntry } from '../types/ea-state';
 import { useWebSocket } from './useWebSocket';
+import { parseEATime } from '../lib/desk';
 
 // Opt-in development demo: append ?demo to render synthetic data without an EA connection.
 const DEMO =
   import.meta.env.DEV && typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('demo');
-
-interface AlertEntry {
-  id: number;
-  timestamp: string;
-  message: string;
-  severity: 'info' | 'warning' | 'error';
-}
 
 let alertIdCounter = 0;
 
@@ -68,12 +62,12 @@ function genDemoState(tick: number): EAState {
       features_total: 70,
     },
     strategies,
-    scalp: { available: true, active: true, open_positions: 2, max_positions: 5, total_entries: 38, total_rejections: 11 },
+    scalp: { available: true, active: true, open_positions: 2, max_positions: 5, pending_async: 0 },
     heartbeat: {
       scans: 1520 + tick * 2, signals_generated: 412 + tick, signals_validated: 388 + tick,
       trades_opened: 37, shadow_trades: 124, spike_events: 9,
     },
-    execution_mode: 'LIVE',
+    execution_mode: 'HYBRID',
     python_bridge: { connected: true, version: '3.2.1', requests: 980 + tick, ok: 972 + tick, errors: 8 },
   };
 }
@@ -100,14 +94,15 @@ export function useEAState(): {
   logs: LogEntry[];
   alerts: AlertEntry[];
   isConnected: boolean;
+  isStateFresh: boolean;
   connectionStatus: 'connecting' | 'connected' | 'disconnected' | 'reconnecting' | 'error';
   reconnect: () => void;
 } {
-  const { lastMessage, isConnected: wsConnected, status: wsStatus, reconnect } = useWebSocket();
   const [state, setState] = useState<EAState | null>(DEMO ? genDemoState(0) : null);
   const [logs, setLogs] = useState<LogEntry[]>(DEMO ? genDemoLogs() : []);
   const [alerts, setAlerts] = useState<AlertEntry[]>([]);
-  const processedRef = useRef<WSMessage | null>(null);
+  const [lastStateAt, setLastStateAt] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const demoTick = useRef(0);
 
   const addAlert = useCallback((message: string, severity: AlertEntry['severity'] = 'info') => {
@@ -115,30 +110,38 @@ export function useEAState(): {
     setAlerts((prev) => [{ id, timestamp: new Date().toISOString(), message, severity }, ...prev].slice(0, 50));
   }, []);
 
-  useEffect(() => {
-    if (!lastMessage || lastMessage === processedRef.current) return;
-    processedRef.current = lastMessage;
-    switch (lastMessage.type) {
-      case 'state':
-        setState(lastMessage.data as EAState);
+  const onMessage = useCallback((msg: WSMessage) => {
+    switch (msg.type) {
+      case 'state': {
+        const nextState = msg.data as EAState;
+        setState(nextState);
+        setLastStateAt(parseEATime(nextState.received_at ?? nextState.timestamp)?.getTime() ?? Date.now());
         break;
+      }
       case 'log': {
-        const entry = lastMessage.data as LogEntry;
+        const entry = msg.data as LogEntry;
         setLogs((prev) => [entry, ...prev].slice(0, 500));
         break;
       }
       case 'alert': {
-        const data = lastMessage.data as { message?: string; severity?: string };
+        const data = msg.data as { message?: string; severity?: string };
         addAlert(data.message ?? 'Unknown alert', (data.severity as AlertEntry['severity']) ?? 'info');
         break;
       }
       case 'trade': {
-        const tradeData = lastMessage.data as { action?: string; symbol?: string };
+        const tradeData = msg.data as { action?: string; symbol?: string };
         addAlert(`Trade: ${tradeData.action ?? 'update'} ${tradeData.symbol ?? ''}`.trim(), 'info');
         break;
       }
     }
-  }, [lastMessage, addAlert]);
+  }, [addAlert]);
+
+  const { isConnected: wsConnected, status: wsStatus, reconnect } = useWebSocket(onMessage);
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 5000);
+    return () => clearInterval(id);
+  }, []);
 
   // Demo loop — only runs when ?demo is present.
   useEffect(() => {
@@ -162,5 +165,7 @@ export function useEAState(): {
     return () => clearInterval(id);
   }, []);
 
-  return { state, logs, alerts, isConnected: DEMO ? true : wsConnected, connectionStatus: DEMO ? 'connected' : wsStatus, reconnect };
+  const isStateFresh = DEMO || (lastStateAt !== null && now - lastStateAt <= 20_000);
+  return { state, logs, alerts, isConnected: DEMO ? true : wsConnected, isStateFresh,
+    connectionStatus: DEMO ? 'connected' : wsStatus, reconnect };
 }

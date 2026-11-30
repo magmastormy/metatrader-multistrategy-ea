@@ -246,6 +246,13 @@ public:
         m_positionStates[slot].strategyRole = strategyRole;
     }
 
+    void RemovePositionState(const ulong positionId)
+    {
+        int idx = FindPositionStateIndex(positionId);
+        if(idx >= 0)
+            EraseAt(idx);
+    }
+
     int GetPositionStateCount() const { return m_positionStateCount; }
 };
 

@@ -1,130 +1,40 @@
-// TrainingDataExporter.mq5
-// Enterprise training data exporter for ONNX/ML consensus models
-// Exports OHLCV + AI features + regime + strategy signals + labels
 #property strict
-#property version "2.00"
+#property version "3.00"
 
-#include "Core\Utils\Enums.mqh"
-#include "Core\Utils\IntentTrace.mqh"
 #include "Core\AI\AIFeatureVectorBuilder.mqh"
-#include "IndicatorManager.mqh"
 
-#include "Core\Engines\RegimeEngine.mqh"
-#include "Core\Engines\HurstEngine.mqh"
-#include "Core\Engines\OrnsteinUhlenbeckEngine.mqh"
-#include "Core\Engines\OrderFlowImbalanceEngine.mqh"
-#include "Core\Risk\VPINFilter.mqh"
-
-#include "Strategies\SimpleMomentumStrategy.mqh"
-#include "Strategies\StrategyTrend.mqh"
-#include "Strategies\StrategySupportResistance.mqh"
-#include "Strategies\StrategyCandlestick.mqh"
-#include "Strategies\MeanReversionStrategy.mqh"
-#include "Strategies\VolatilityBreakoutStrategy.mqh"
-
-//--- Management includes
-#include "Core\Strategy\StrategyRegistry.mqh"
-// CStrategyRegistry* g_strategyRegistry = NULL; // REMOVED: Unused global
-#include "Core\Management\EnterpriseStrategyManager.mqh"
-#include "Core\Trading\TradeManager.mqh"
-#include "Core\Risk\PositionSizer.mqh"
-#include "Core\Risk\UnifiedRiskManager.mqh"
-
-//--- Resolve extern variables via shared definitions header
-#include "Core\Orchestration\GlobalDefs.mqh"
-
-// Input Parameters
-input group "Export Configuration"
-input string          InpExportSymbols        = "EURUSD.0,GBPUSD.0,USDJPY.0,XAUUSD.0,BTCUSD.0,AUDUSD.0";
+input group "Native 70-feature dataset"
+input string          InpExportSymbols        = "Crash 1000 Index,Boom 1000 Index,Volatility 75 Index,Volatility 10 (1s) Index,Jump 10 Index,Jump 25 Index,Step Index,Step Index 200,EURUSD,AUDUSD,GBPUSD,USDJPY,GBPJPY";
 input ENUM_TIMEFRAMES InpExportTimeframe      = PERIOD_H1;
-input datetime        InpFromDate             = D'2024.01.01 00:00:00';
-input datetime        InpToDate               = D'2026.06.16 00:00:00';
-input string          InpOutputFile           = "AITraining_Enterprise_H1.csv";
+input datetime        InpFromDate             = D'2020.01.01 00:00:00';
+input datetime        InpToDate               = 0;
+input string          InpOutputDir            = "AITraining_Native70";
 
-input group "Export Sections"
-input bool            InpExportFeatureVectors = true;    // Include 57 AI features
-input bool            InpExportRegimeData     = true;    // Hurst, VPIN, OU, OFI, Regime
-input bool            InpExportStrategySignals = true;   // Per-strategy signal+confidence
-input bool            InpExportConsensusData  = true;    // Consensus metrics
-input bool            InpExportTargetLabels   = true;    // Triple-barrier labels
+input group "Hard limits and resume"
+input ulong           InpMaxDatasetBytes      = 40000000000;
+input int             InpChunkDays            = 90;
+input int             InpWarmupBars           = 512;
+input int             InpHistoryWaitMs        = 15000;
+input bool            InpResumeCompleted      = true;
 
-input group "Label Configuration"
-// These two defaults must match the geometry the live network grades itself against,
-// or the export teaches a target the EA never resolves. CNeuralNetworkStrategy labels
-// with AI_DEFAULT_BARRIER_K (1.5 ATR) over AI_DEFAULT_BARRIER_VERT_BARS (12 bars)
-// (AIModules/AIConfig.mqh:90-94). Measured consequence of the old 0.5 ATR / 5-bar
-// defaults: 164,035 exported rows whose labels no model could beat the majority
-// baseline on (see Tools/OFFLINE_NN_FINDINGS.md), so training on them was worthless.
-input string          InpLabelHorizons        = "5,12,20"; // Comma-separated bar horizons (12 = the live vertical barrier)
-input double          InpLabelATRMultiplier   = 1.5;    // ATR multiplier for barrier distance (== AI_DEFAULT_BARRIER_K)
+#define EXPORT_OVERHEAD_RESERVE 2097152
+#define NATIVE70_HARD_MAX_DATASET_BYTES 40000000000
+#define EXPORT_WARMUP_BAR_COUNT 512
 
-input group "Engine Configuration"
-input int             InpHurstLookback        = 300;
-input int             InpOULookback           = 100;
-input int             InpVPINNumBuckets       = 50;
-input double          InpVPINExtremeThreshold = 0.7;
-input int             InpOFISlowWindow        = 100;
+ulong g_datasetBytes = 0;
+bool g_budgetLimited = false;
+bool g_sizeScanFailed = false;
+string g_runChunks = "";
+int g_runChunkCount = 0;
+string g_requestedSymbols[];
+string g_missingSymbols[];
+string g_noRowSymbols[];
+string g_incompleteSymbols[];
+bool g_symbolHasRows[];
+bool g_symbolMissing[];
+bool g_symbolIncomplete[];
+bool g_symbolVisited[];
 
-// Constants
-#define STRATEGY_COUNT 6
-#define MAX_LABEL_HORIZONS 5
-
-// Strategy name constants (must match registration order)
-const string STRATEGY_NAMES[STRATEGY_COUNT] =
-{
-    "Momentum",
-    "Trend",
-    "S/R",
-    "Candlestick",
-    "MeanRev",
-    "VolBreak"
-};
-
-// Per-symbol context holding all engines and strategies
-struct SSymbolExportContext
-{
-    string              symbol;
-
-    CRegimeEngine*      regimeEngine;
-    CHurstEngine*       hurstEngine;
-    COrnsteinUhlenbeckEngine* ouEngine;
-    COrderFlowImbalanceEngine* ofiEngine;
-    CVPINFilter*        vpinFilter;
-
-    // Strategies (owned separately, also registered in manager)
-    IStrategy*          strategies[STRATEGY_COUNT];
-
-    // Consensus manager
-    CEnterpriseStrategyManager* strategyManager;
-
-    // Owned dependencies (used for feature export; no live trading)
-    CTradeManager*      tradeManager;
-    CPositionSizer*     positionSizer;
-    CUnifiedRiskManager* riskManager;
-
-    SSymbolExportContext()
-    {
-        symbol = "";
-        regimeEngine = NULL;
-        hurstEngine = NULL;
-        ouEngine = NULL;
-        ofiEngine = NULL;
-        vpinFilter = NULL;
-        strategyManager = NULL;
-        tradeManager = NULL;
-        positionSizer = NULL;
-        riskManager = NULL;
-        for(int i = 0; i < STRATEGY_COUNT; i++)
-            strategies[i] = NULL;
-    }
-};
-
-// Global state
-SSymbolExportContext g_contexts[];
-int                 g_labelHorizons[];
-int                 g_labelHorizonCount = 0;
-
-// Utility: trim whitespace from string
 string TrimString(string value)
 {
     StringTrimLeft(value);
@@ -132,709 +42,1054 @@ string TrimString(string value)
     return value;
 }
 
-// Parse comma-separated label horizons from input
-void ParseLabelHorizons()
+string SafeFilePart(string value)
 {
-    string parts[];
-    g_labelHorizonCount = StringSplit(InpLabelHorizons, ',', parts);
-    if(g_labelHorizonCount > MAX_LABEL_HORIZONS)
-        g_labelHorizonCount = MAX_LABEL_HORIZONS;
-
-    // Resize the array to hold the parsed horizons
-    ArrayResize(g_labelHorizons, g_labelHorizonCount);
-
-    for(int i = 0; i < g_labelHorizonCount; i++)
-    {
-        string trimmed = TrimString(parts[i]);
-        g_labelHorizons[i] = (int)StringToInteger(trimmed);
-        if(g_labelHorizons[i] < 1)
-            g_labelHorizons[i] = 1;
-    }
-
-    PrintFormat("[TRAIN-EXPORT] Label horizons: %d values | %s",
-                g_labelHorizonCount, InpLabelHorizons);
+    StringReplace(value, " ", "_");
+    StringReplace(value, "(", "");
+    StringReplace(value, ")", "");
+    StringReplace(value, ".", "");
+    StringReplace(value, "/", "_");
+    StringReplace(value, "\\", "_");
+    return value;
 }
 
-// Initialize engines for a symbol (by context index)
-bool InitializeEngines(const int ctxIdx, const ENUM_TIMEFRAMES timeframe)
+string DatePart(const datetime value)
 {
-    g_contexts[ctxIdx].regimeEngine = new CRegimeEngine();
-    if(g_contexts[ctxIdx].regimeEngine == NULL)
-    {
-        PrintFormat("[TRAIN-EXPORT] Failed to create RegimeEngine for %s", g_contexts[ctxIdx].symbol);
-        return false;
-    }
-    g_contexts[ctxIdx].regimeEngine.Initialize();
-
-    g_contexts[ctxIdx].hurstEngine = new CHurstEngine(g_contexts[ctxIdx].symbol, timeframe, InpHurstLookback);
-    if(g_contexts[ctxIdx].hurstEngine == NULL)
-    {
-        PrintFormat("[TRAIN-EXPORT] Failed to create HurstEngine for %s", g_contexts[ctxIdx].symbol);
-        return false;
-    }
-
-    g_contexts[ctxIdx].ouEngine = new COrnsteinUhlenbeckEngine(g_contexts[ctxIdx].symbol, timeframe, InpOULookback);
-    if(g_contexts[ctxIdx].ouEngine == NULL)
-    {
-        PrintFormat("[TRAIN-EXPORT] Failed to create OUEngine for %s", g_contexts[ctxIdx].symbol);
-        return false;
-    }
-
-    g_contexts[ctxIdx].ofiEngine = new COrderFlowImbalanceEngine();
-    if(g_contexts[ctxIdx].ofiEngine == NULL)
-    {
-        PrintFormat("[TRAIN-EXPORT] Failed to create OFIEngine for %s", g_contexts[ctxIdx].symbol);
-        return false;
-    }
-    g_contexts[ctxIdx].ofiEngine.Init(g_contexts[ctxIdx].symbol, 5, 20, InpOFISlowWindow);
-
-    g_contexts[ctxIdx].vpinFilter = new CVPINFilter(g_contexts[ctxIdx].symbol, 0, InpVPINNumBuckets, InpVPINExtremeThreshold);
-    if(g_contexts[ctxIdx].vpinFilter == NULL)
-    {
-        PrintFormat("[TRAIN-EXPORT] Failed to create VPINFilter for %s", g_contexts[ctxIdx].symbol);
-        return false;
-    }
-
-    return true;
+    MqlDateTime parts;
+    TimeToStruct(value, parts);
+    return StringFormat("%04d%02d%02d", parts.year, parts.mon, parts.day);
 }
 
-// Initialize strategies and consensus manager for a symbol
-bool InitializeStrategies(const int ctxIdx, const ENUM_TIMEFRAMES timeframe)
+int FamilyIdForSymbol(const string symbol)
 {
-    // Create owned dependencies (used for feature export; no live trading)
-    g_contexts[ctxIdx].tradeManager = new CTradeManager();
-    if(g_contexts[ctxIdx].tradeManager == NULL)
-        return false;
-    g_contexts[ctxIdx].tradeManager.Initialize(999999, "TrainingExporter");
-
-    g_contexts[ctxIdx].positionSizer = new CPositionSizer();
-    if(g_contexts[ctxIdx].positionSizer == NULL)
-        return false;
-
-    g_contexts[ctxIdx].riskManager = new CUnifiedRiskManager();
-    if(g_contexts[ctxIdx].riskManager == NULL)
-        return false;
-    SUnifiedRiskConfig riskConfig;
-    g_contexts[ctxIdx].riskManager.Initialize(riskConfig);
-    // The exporter is a read-only signal tap: it wants the raw per-strategy signal + confidence for walk-forward
-    // validation, not a risk-gated one. Default maxPortfolioRiskPercent = 0.0 rejects every candidate, which is
-    // what made the exported *_signal columns all zero. This instance only - never the live EA.
-    g_contexts[ctxIdx].riskManager.ApplyTierOverrides(
-        100.0,   // tierRiskPerTradePct
-        999,     // tierMaxPositions
-        100.0,   // effectiveDaily
-        100.0,   // effectivePortfolio (was 0.0 -> rejected all)
-        100.0,   // effectiveDdWarning
-        100.0,   // effectiveDdCritical
-        100.0,   // effectiveDailyLossLimit
-        100.0    // maxRiskPerTradeOverride
-    );
-
-    // Create strategy instances
-    g_contexts[ctxIdx].strategies[0] = new CSimpleMomentumStrategy();
-    g_contexts[ctxIdx].strategies[1] = new CStrategyTrend();
-    g_contexts[ctxIdx].strategies[2] = new CStrategySupportResistance();
-    g_contexts[ctxIdx].strategies[3] = new CStrategyCandlestick();
-    g_contexts[ctxIdx].strategies[4] = new CMeanReversionStrategy();
-    g_contexts[ctxIdx].strategies[5] = new CVolatilityBreakoutStrategy();
-
-    // Initialize each strategy
-    for(int i = 0; i < STRATEGY_COUNT; i++)
-    {
-        if(g_contexts[ctxIdx].strategies[i] == NULL)
-        {
-            PrintFormat("[TRAIN-EXPORT] Failed to create strategy %d for %s", i, g_contexts[ctxIdx].symbol);
-            return false;
-        }
-        g_contexts[ctxIdx].strategies[i].Init(g_contexts[ctxIdx].symbol, timeframe,
-                                               g_contexts[ctxIdx].tradeManager,
-                                               g_contexts[ctxIdx].positionSizer,
-                                               g_contexts[ctxIdx].riskManager);
-        // Set cluster assignments for regime-aware confidence
-        CStrategyBase* basePtr = dynamic_cast<CStrategyBase*>(g_contexts[ctxIdx].strategies[i]);
-        if(basePtr != NULL)
-        {
-            switch(i)
-            {
-                case 0: basePtr.SetStrategyCluster(TREND_CLUSTER); break;          // Momentum
-                case 1: basePtr.SetStrategyCluster(TREND_CLUSTER); break;          // Trend
-                case 2: basePtr.SetStrategyCluster(STRUCTURE_CLUSTER); break;      // S/R
-                case 3: basePtr.SetStrategyCluster(STRUCTURE_CLUSTER); break;      // Candlestick
-                case 4: basePtr.SetStrategyCluster(MEAN_REVERSION_CLUSTER); break;
-                case 5: basePtr.SetStrategyCluster(TREND_CLUSTER); break;
-            }
-        }
-    }
-
-    // Create consensus manager and register strategies
-    g_contexts[ctxIdx].strategyManager = new CEnterpriseStrategyManager();
-    if(g_contexts[ctxIdx].strategyManager == NULL)
-        return false;
-
-    g_contexts[ctxIdx].strategyManager.Initialize(g_contexts[ctxIdx].symbol, timeframe, false,
-                                                   g_contexts[ctxIdx].tradeManager,
-                                                   g_contexts[ctxIdx].positionSizer,
-                                                   g_contexts[ctxIdx].riskManager, 999999);
-
-    // Register each strategy with appropriate weight and tier
-    double weights[STRATEGY_COUNT] = {1.0, 1.2, 1.8, 1.5, 1.8, 2.0};
-    ENUM_STRATEGY_TIER tiers[STRATEGY_COUNT] =
-    {
-        STRATEGY_TIER_3,  // Momentum
-        STRATEGY_TIER_2,  // Trend
-        STRATEGY_TIER_1,  // S/R
-        STRATEGY_TIER_2,  // Candlestick
-        STRATEGY_TIER_1,  // MeanRev
-        STRATEGY_TIER_1   // VolBreak
-    };
-    ENUM_STRATEGY_CLUSTER clusters[STRATEGY_COUNT] =
-    {
-        TREND_CLUSTER,           // Momentum
-        TREND_CLUSTER,           // Trend
-        STRUCTURE_CLUSTER,       // S/R
-        STRUCTURE_CLUSTER,       // Candlestick
-        MEAN_REVERSION_CLUSTER,
-        TREND_CLUSTER            // VolBreak
-    };
-
-    for(int i = 0; i < STRATEGY_COUNT; i++)
-    {
-        g_contexts[ctxIdx].strategyManager.RegisterStrategy(
-            g_contexts[ctxIdx].strategies[i],
-            STRATEGY_NAMES[i],
-            true,                       // enabled
-            weights[i],
-            tiers[i],                   // tier
-            timeframe,                  // tf
-            PRIMARY_ALPHA,              // role
-            clusters[i],
-            true                        // liveVotingEnabled
-        );
-    }
-
-    return true;
+    if(StringFind(symbol, "Crash") == 0 || StringFind(symbol, "Boom") == 0)
+        return 0;
+    if(StringFind(symbol, "Volatility") == 0)
+        return 1;
+    if(StringFind(symbol, "Step") == 0)
+        return 2;
+    if(StringFind(symbol, "Jump") == 0)
+        return 3;
+    return -1;
 }
 
-// Build CSV header based on enabled export flags
+int AssetClassForSymbol(const string symbol)
+{
+    string upper = symbol;
+    StringToUpper(upper);
+    if(StringFind(upper, "USD") >= 0 || StringFind(upper, "EUR") >= 0 ||
+       StringFind(upper, "GBP") >= 0 || StringFind(upper, "JPY") >= 0 ||
+       StringFind(upper, "AUD") >= 0)
+        return 0;
+    return -1;
+}
+
 string BuildCSVHeader()
 {
-    string header = "symbol,timestamp,open,high,low,close,tick_volume,spread";
+    string header = "symbol,timeframe,date,open,high,low,close,volume,spread";
+    for(int i = 0; i < FEATURE_VECTOR_SIZE; i++)
+        header += StringFormat(",feature_%02d", i);
+    return header + ",family_id,asset_class";
+}
 
-    // Section 2: AI Feature Vector
-    if(InpExportFeatureVectors)
+ulong HashText(const string text, ulong hash)
+{
+    for(int i = 0; i < StringLen(text); i++)
     {
-        for(int i = 0; i < FEATURE_VECTOR_SIZE; i++)
-            header += StringFormat(",feature_%02d", i);
+        hash ^= (uchar)StringGetCharacter(text, i);
+        hash *= 1099511628211;
     }
+    return hash;
+}
 
-    // Section 3: Regime Features
-    if(InpExportRegimeData)
-    {
-        header += ",regime_state,regime_detailed,regime_confidence,regime_stability";
-        header += ",trend_strength,volatility_percentile,compression,spread_shock";
-        header += ",hurst_value,hurst_regime,hurst_confidence";
-        header += ",ou_theta,ou_mu,ou_sigma,ou_half_life,ou_zscore,ou_signal_quality";
-        header += ",vpin_value,vpin_toxicity_regime,vpin_position_size_mult";
-        header += ",ofi_composite,ofi_buy_pressure_ratio";
-    }
+bool TryFileBytes(const string path, ulong &size)
+{
+    int handle = FileOpen(path, FILE_READ | FILE_BIN);
+    if(handle == INVALID_HANDLE)
+        return false;
+    size = (ulong)FileSize(handle);
+    FileClose(handle);
+    return true;
+}
 
-    // Section 4: Strategy Signals
-    if(InpExportStrategySignals)
+ulong DirectoryBytes(const string directory)
+{
+    ulong total = 0;
+    string name = "";
+    long searchHandle = FileFindFirst(directory + "\\*", name, 0);
+    if(searchHandle != INVALID_HANDLE)
     {
-        for(int i = 0; i < STRATEGY_COUNT; i++)
+        do
         {
-            string name = STRATEGY_NAMES[i];
-            header += StringFormat(",%s_signal,%s_confidence", name, name);
+            if(StringSubstr(name, StringLen(name) - 1, 1) == "\\")
+                continue;
+            ulong entrySize = 0;
+            if(!TryFileBytes(directory + "\\" + name, entrySize))
+            {
+                g_sizeScanFailed = true;
+                continue;
+            }
+            total += entrySize;
         }
+        while(FileFindNext(searchHandle, name));
+        FileFindClose(searchHandle);
     }
-
-    // Section 5: Consensus Metrics
-    if(InpExportConsensusData)
-    {
-        header += ",consensus_signal,consensus_confidence,consensus_confluence";
-        header += ",consensus_buy_score,consensus_sell_score";
-        header += ",consensus_eligible_voters,consensus_decision_class";
-        header += ",consensus_conviction,consensus_directional_quality";
-        header += ",consensus_dominant_cluster";
-    }
-
-    // Section 6: Target Labels
-    if(InpExportTargetLabels)
-    {
-        for(int i = 0; i < g_labelHorizonCount; i++)
-            header += StringFormat(",label_%dbar", g_labelHorizons[i]);
-    }
-
-    return header;
+    return total;
 }
 
-// Compute triple-barrier label for a bar
-// Returns: 1 = up barrier hit first, -1 = down first, 0 = timeout
-int ComputeTripleBarrierLabel(const MqlRates &rates[],
-                              const int barIndex,
-                              const int totalBars,
-                              const double atrValue,
-                              const int horizon)
+ulong RemainingDatasetBytes()
 {
-    if(barIndex + horizon >= totalBars || atrValue <= 0)
-        return 0;
+    ulong usableBytes = InpMaxDatasetBytes - EXPORT_OVERHEAD_RESERVE;
+    return (g_datasetBytes >= usableBytes) ? 0 : usableBytes - g_datasetBytes;
+}
 
-    double closePrice = rates[barIndex].close;
-    double upBarrier   = closePrice + atrValue * InpLabelATRMultiplier;
-    double downBarrier = closePrice - atrValue * InpLabelATRMultiplier;
-
-    for(int j = barIndex + 1; j <= barIndex + horizon && j < totalBars; j++)
+bool FileFnv1a64(const string path, ulong &hash, ulong &bytes, int &lines)
+{
+    hash = 0xCBF29CE484222325;
+    bytes = 0;
+    lines = 0;
+    int handle = FileOpen(path, FILE_READ | FILE_BIN);
+    if(handle == INVALID_HANDLE)
+        return false;
+    uchar buffer[];
+    const int chunkSize = 65536;
+    ArrayResize(buffer, chunkSize);
+    while(true)
     {
-        if(rates[j].high >= upBarrier)
-            return 1;
-        if(rates[j].low <= downBarrier)
-            return -1;
+        uint read = FileReadArray(handle, buffer, 0, chunkSize);
+        if(read == 0)
+            break;
+        for(int i = 0; i < (int)read; i++)
+        {
+            hash ^= (ulong)buffer[i];
+            hash *= 0x100000001B3;
+            if(buffer[i] == '\n')
+                lines++;
+        }
+        bytes += (ulong)read;
+        if(read < (uint)chunkSize)
+            break;
     }
-    return 0;
+    FileClose(handle);
+    return bytes > 0;
 }
 
-// Get ATR value at a specific bar index from rates array
-double GetATRAtBar(const string symbol, const ENUM_TIMEFRAMES timeframe, const int barShift)
+string ReadWholeFile(const string path)
 {
-    int atrHandle = CIndicatorManager::Instance().GetATRHandle(symbol, timeframe, 14);
-    if(atrHandle == INVALID_HANDLE)
-        return 0.0;
-
-    double atrBuffer[];
-    ArraySetAsSeries(atrBuffer, true);
-    if(CopyBuffer(atrHandle, 0, barShift, 1, atrBuffer) <= 0)
-        return 0.0;
-
-    return atrBuffer[0];
-}
-
-// Check if all engines are warmed up (by context index)
-bool AllEnginesWarmedUp(const int ctxIdx)
-{
-    if(InpExportRegimeData)
+    int handle = FileOpen(path, FILE_READ | FILE_TXT | FILE_ANSI);
+    if(handle == INVALID_HANDLE)
+        return "";
+    string value = "";
+    while(!FileIsEnding(handle))
     {
-        if(g_contexts[ctxIdx].hurstEngine != NULL && !g_contexts[ctxIdx].hurstEngine.IsWarmedUp())
-            return false;
-        if(g_contexts[ctxIdx].ouEngine != NULL && !g_contexts[ctxIdx].ouEngine.IsWarmedUp())
-            return false;
-        if(g_contexts[ctxIdx].ofiEngine != NULL && !g_contexts[ctxIdx].ofiEngine.IsWarmedUp())
-            return false;
-        if(g_contexts[ctxIdx].vpinFilter != NULL && !g_contexts[ctxIdx].vpinFilter.IsWarmedUp())
-            return false;
+        string line = FileReadString(handle);
+        if(value != "")
+            value += "\r\n";
+        value += line;
+    }
+    FileClose(handle);
+    return value;
+}
+
+bool MetadataMatchesCsv(const string metadata,
+                        const string csvPath,
+                        const string signature,
+                        const string legacySignature,
+                        const datetime chunkStart,
+                        const datetime chunkEnd,
+                        ulong &csvHash,
+                        ulong &csvBytes,
+                        int &csvLines)
+{
+    if(metadata == "")
+        return false;
+
+    csvHash = 0;
+    csvBytes = 0;
+    csvLines = 0;
+    if(!FileFnv1a64(csvPath, csvHash, csvBytes, csvLines) || csvLines < 2)
+        return false;
+
+    string signatureField = StringFormat("\"signature\":\"%s\"", signature);
+    string legacySignatureField = StringFormat("\"signature\":\"%s\"", legacySignature);
+    string bytesField = StringFormat("\"bytes\":%I64u", csvBytes);
+    string rowsField = StringFormat("\"rows\":%d", csvLines - 1);
+    string checksumField = StringFormat("\"checksum\":\"%016I64X\"", csvHash);
+    string chunkStartField = StringFormat(
+        "\"chunk_start\":\"%s\"", TimeToString(chunkStart, TIME_DATE | TIME_SECONDS)
+    );
+    string chunkEndField = StringFormat(
+        "\"chunk_end\":\"%s\"", TimeToString(chunkEnd, TIME_DATE | TIME_SECONDS)
+    );
+    int schemaAt = StringFind(metadata, "\"schema_version\":1");
+    int featureAt = StringFind(metadata, "\"feature_profile\":\"mt5-native70\"");
+    int algorithmAt = StringFind(metadata, "\"checksum_algorithm\":\"fnv1a64\"");
+    int tickAt = StringFind(metadata, "\"tick_features\":\"bar-bounded\"");
+    int signatureAt = StringFind(metadata, signatureField);
+    int legacySignatureAt = StringFind(metadata, legacySignatureField);
+    int bytesAt = StringFind(metadata, bytesField);
+    int rowsAt = StringFind(metadata, rowsField);
+    int checksumAt = StringFind(metadata, checksumField);
+    int chunkStartAt = StringFind(metadata, chunkStartField);
+    int chunkEndAt = StringFind(metadata, chunkEndField);
+    bool legacyScheduleAccepted =
+        (legacySignatureAt >= 0 && chunkStartAt < 0 && chunkEndAt < 0);
+    if(schemaAt < 0 || featureAt < 0 || algorithmAt < 0 || tickAt < 0 ||
+       (signatureAt < 0 && legacySignatureAt < 0) || bytesAt < 0 || rowsAt < 0 ||
+       checksumAt < 0 || (!legacyScheduleAccepted &&
+                          (chunkStartAt < 0 || chunkEndAt < 0)))
+    {
+        PrintFormat("[TRAIN-EXPORT] resume mismatch %s hash=%016I64X bytes=%I64u rows=%d fields=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+                    csvPath, csvHash, csvBytes, csvLines - 1,
+                    schemaAt, featureAt, algorithmAt, tickAt,
+                    signatureAt, legacySignatureAt, bytesAt, rowsAt, checksumAt,
+                    chunkStartAt, chunkEndAt);
+        return false;
     }
     return true;
 }
 
-// Export training data for a single symbol (by context index)
-bool ExportSymbolTrainingData(const int fileHandle,
-                              const int ctxIdx,
-                              const ENUM_TIMEFRAMES timeframe,
-                              const datetime fromDate,
-                              const datetime toDate,
-                              int &rowsWritten)
+bool CompletedChunkMatches(const string donePath,
+                           const string signature,
+                           const string legacySignature,
+                           const datetime chunkStart,
+                           const datetime chunkEnd)
 {
-    if(g_contexts[ctxIdx].symbol == "")
+    if(!InpResumeCompleted)
+        return false;
+    if(!FileIsExist(donePath))
+    {
+        PrintFormat("[TRAIN-EXPORT] resume reject %s reason=metadata_missing", donePath);
+        return false;
+    }
+    string csvPath = StringSubstr(donePath, 0, StringLen(donePath) - StringLen(".done.json"));
+    string metadata = ReadWholeFile(donePath);
+    if(metadata == "")
+    {
+        PrintFormat("[TRAIN-EXPORT] resume reject %s reason=metadata_unreadable", donePath);
+        return false;
+    }
+
+    ulong csvHash = 0;
+    ulong csvBytes = 0;
+    int csvLines = 0;
+    if(!MetadataMatchesCsv(metadata, csvPath, signature, legacySignature,
+                           chunkStart, chunkEnd, csvHash, csvBytes, csvLines))
+        return false;
+    return true;
+}
+
+bool ValidateExportedCsv(const string csvPath,
+                         const string symbol,
+                         const datetime chunkStart,
+                         const datetime chunkEnd,
+                         ulong &hash,
+                         ulong &bytes,
+                         int &rows,
+                         datetime &firstWritten,
+                         datetime &lastWritten)
+{
+    hash = 0;
+    bytes = 0;
+    rows = 0;
+    firstWritten = 0;
+    lastWritten = 0;
+    int lineCount = 0;
+    if(!FileFnv1a64(csvPath, hash, bytes, lineCount) || lineCount < 2)
         return false;
 
-    SymbolSelect(g_contexts[ctxIdx].symbol, true);
+    int handle = FileOpen(csvPath, FILE_READ | FILE_TXT | FILE_ANSI);
+    if(handle == INVALID_HANDLE)
+        return false;
+    if(FileReadString(handle) != BuildCSVHeader())
+    {
+        FileClose(handle);
+        return false;
+    }
 
-    // Copy full OHLCV history
+    datetime previous = 0;
+    int familyId = FamilyIdForSymbol(symbol);
+    int assetClass = AssetClassForSymbol(symbol);
+    while(!FileIsEnding(handle))
+    {
+        string line = FileReadString(handle);
+        string fields[];
+        if(StringSplit(line, ',', fields) != 9 + FEATURE_VECTOR_SIZE + 2 ||
+           fields[0] != symbol || fields[1] != EnumToString(InpExportTimeframe))
+        {
+            FileClose(handle);
+            return false;
+        }
+
+        datetime timestamp = StringToTime(fields[2]);
+        if(timestamp < chunkStart || timestamp > chunkEnd ||
+           (rows > 0 && timestamp <= previous))
+        {
+            FileClose(handle);
+            return false;
+        }
+
+        double open = StringToDouble(fields[3]);
+        double high = StringToDouble(fields[4]);
+        double low = StringToDouble(fields[5]);
+        double close = StringToDouble(fields[6]);
+        double volume = StringToDouble(fields[7]);
+        double spread = StringToDouble(fields[8]);
+        if(!MathIsValidNumber(open) || !MathIsValidNumber(high) ||
+           !MathIsValidNumber(low) || !MathIsValidNumber(close) ||
+           !MathIsValidNumber(volume) || !MathIsValidNumber(spread) ||
+           open <= 0.0 || high <= 0.0 || low <= 0.0 || close <= 0.0 ||
+           volume < 0.0 || spread < 0.0 ||
+           high < MathMax(open, MathMax(close, low)) ||
+           low > MathMin(open, MathMin(close, high)))
+        {
+            FileClose(handle);
+            return false;
+        }
+
+        for(int feature = 0; feature < FEATURE_VECTOR_SIZE; feature++)
+        {
+            double value = StringToDouble(fields[9 + feature]);
+            if(!MathIsValidNumber(value))
+            {
+                FileClose(handle);
+                return false;
+            }
+        }
+        if((int)StringToInteger(fields[9 + FEATURE_VECTOR_SIZE]) != familyId ||
+           (int)StringToInteger(fields[10 + FEATURE_VECTOR_SIZE]) != assetClass)
+        {
+            FileClose(handle);
+            return false;
+        }
+
+        previous = timestamp;
+        if(rows == 0)
+            firstWritten = timestamp;
+        lastWritten = timestamp;
+        rows++;
+    }
+    FileClose(handle);
+    return rows > 0 && rows == lineCount - 1;
+}
+
+string BuildChunkMetadata(const string fileName,
+                          const string symbol,
+                          const datetime firstWritten,
+                          const datetime lastWritten,
+                          const datetime chunkStart,
+                          const datetime chunkEnd,
+                          const int rows,
+                          const ulong fileBytes,
+                          const ulong checksum,
+                          const string signature)
+{
+    return StringFormat(
+        "{\"schema_version\":1,\"file\":\"%s\",\"symbol\":\"%s\",\"timeframe\":\"%s\","
+        "\"start\":\"%s\",\"end\":\"%s\",\"chunk_start\":\"%s\",\"chunk_end\":\"%s\","
+        "\"rows\":%d,\"bytes\":%I64u,\"checksum_algorithm\":\"fnv1a64\","
+        "\"checksum\":\"%016I64X\",\"feature_profile\":\"mt5-native70\","
+        "\"tick_features\":\"bar-bounded\",\"signature\":\"%s\"}\r\n",
+        fileName, symbol, EnumToString(InpExportTimeframe),
+        TimeToString(firstWritten, TIME_DATE | TIME_SECONDS),
+        TimeToString(lastWritten, TIME_DATE | TIME_SECONDS),
+        TimeToString(chunkStart, TIME_DATE | TIME_SECONDS),
+        TimeToString(chunkEnd, TIME_DATE | TIME_SECONDS), rows, fileBytes,
+        checksum, signature
+    );
+}
+
+void RemoveStaleArtifact(const string path)
+{
+    if(!FileIsExist(path))
+        return;
+    ulong bytes = 0;
+    if(!TryFileBytes(path, bytes) || !FileDelete(path))
+    {
+        g_sizeScanFailed = true;
+        PrintFormat("[TRAIN-EXPORT] cannot remove stale artifact %s", path);
+        return;
+    }
+    if(g_datasetBytes >= bytes)
+        g_datasetBytes -= bytes;
+    else
+        g_sizeScanFailed = true;
+}
+
+bool RecoverCompletedChunk(const string finalPath,
+                           const string donePath,
+                           const string prefix,
+                           const string symbol,
+                           const datetime chunkStart,
+                           const datetime chunkEnd,
+                           const string signature,
+                           const string legacySignature)
+{
+    string doneTempPath = donePath + ".tmp";
+    if(FileIsExist(doneTempPath))
+    {
+        string metadata = ReadWholeFile(doneTempPath);
+        ulong csvHash = 0;
+        ulong csvBytes = 0;
+        int csvLines = 0;
+        if(metadata != "" && MetadataMatchesCsv(metadata, finalPath, signature,
+                                                legacySignature, chunkStart, chunkEnd,
+                                                csvHash, csvBytes, csvLines))
+        {
+            if(FileMove(doneTempPath, 0, donePath, FILE_REWRITE))
+            {
+                PrintFormat("[TRAIN-EXPORT] resume recover %s source=pending_metadata", finalPath);
+                return true;
+            }
+            PrintFormat("[TRAIN-EXPORT] metadata recovery publish failed %s err=%d",
+                        donePath, GetLastError());
+            return false;
+        }
+        PrintFormat("[TRAIN-EXPORT] preserving invalid pending metadata %s", doneTempPath);
+        return false;
+    }
+
+    ulong hash = 0;
+    ulong bytes = 0;
+    int rows = 0;
+    datetime firstWritten = 0;
+    datetime lastWritten = 0;
+    if(!ValidateExportedCsv(finalPath, symbol, chunkStart, chunkEnd,
+                            hash, bytes, rows, firstWritten, lastWritten))
+    {
+        PrintFormat("[TRAIN-EXPORT] preserving unverified existing output %s", finalPath);
+        return false;
+    }
+
+    string metadata = BuildChunkMetadata(prefix + ".csv", symbol, firstWritten,
+                                         lastWritten, chunkStart, chunkEnd, rows,
+                                         bytes, hash, signature);
+    if((ulong)StringLen(metadata) > RemainingDatasetBytes())
+    {
+        g_budgetLimited = true;
+        return false;
+    }
+    int handle = FileOpen(doneTempPath, FILE_WRITE | FILE_TXT | FILE_ANSI);
+    if(handle == INVALID_HANDLE || !FileWriteString(handle, metadata))
+    {
+        if(handle != INVALID_HANDLE)
+            FileClose(handle);
+        FileDelete(doneTempPath);
+        return false;
+    }
+    FileClose(handle);
+    ulong metadataBytes = 0;
+    if(!TryFileBytes(doneTempPath, metadataBytes))
+    {
+        FileDelete(doneTempPath);
+        return false;
+    }
+    g_datasetBytes += metadataBytes;
+    if(!FileMove(doneTempPath, 0, donePath, FILE_REWRITE))
+    {
+        PrintFormat("[TRAIN-EXPORT] recovered metadata publish failed %s err=%d",
+                    donePath, GetLastError());
+        return false;
+    }
+    PrintFormat("[TRAIN-EXPORT] resume recover %s source=validated_csv", finalPath);
+    return true;
+}
+
+void AddRunChunk(const string fileName, const string symbol, const int rows, const ulong bytes)
+{
+    string entry = StringFormat(
+        "{\"file\":\"%s\",\"symbol\":\"%s\",\"rows\":%d,\"bytes\":%I64u}",
+        fileName, symbol, rows, bytes
+    );
+    if(g_runChunkCount > 0)
+        g_runChunks += ",";
+    g_runChunks += entry;
+    g_runChunkCount++;
+}
+
+bool WaitForRates(const string symbol,
+                  const datetime from,
+                  const datetime to,
+                  MqlRates &rates[])
+{
+    ArrayResize(rates, 0);
+    ResetLastError();
+    int copied = CopyRates(symbol, InpExportTimeframe, from, to, rates);
+    if(copied > 0)
+        return true;
+
+    int error = GetLastError();
+    ulong deadline = GetTickCount64() + (ulong)InpHistoryWaitMs;
+    while((error == 4401 || error == 4402 ||
+           !TerminalInfoInteger(TERMINAL_CONNECTED)) && GetTickCount64() < deadline)
+    {
+        Sleep(250);
+        ResetLastError();
+        copied = CopyRates(symbol, InpExportTimeframe, from, to, rates);
+        if(copied > 0)
+            return true;
+        error = GetLastError();
+    }
+
+    PrintFormat("[TRAIN-EXPORT] history unavailable %s %s..%s copied=%d err=%d",
+                symbol, TimeToString(from), TimeToString(to), copied, error);
+    return false;
+}
+
+bool ExportChunk(const string symbol,
+                 const datetime chunkStart,
+                 const datetime chunkEnd,
+                 const datetime toDate,
+                 const string signature,
+                 const string legacySignature)
+{
+    string prefix = SafeFilePart(symbol) + "_" + EnumToString(InpExportTimeframe) + "_" +
+                    DatePart(chunkStart) + "_" + DatePart(chunkEnd);
+    string finalPath = InpOutputDir + "\\" + prefix + ".csv";
+    string tempPath = finalPath + ".tmp";
+    string donePath = finalPath + ".done.json";
+    string doneTempPath = donePath + ".tmp";
+
+    if(CompletedChunkMatches(donePath, signature, legacySignature, chunkStart, chunkEnd))
+    {
+        PrintFormat("[TRAIN-EXPORT] resume skip %s", prefix);
+        return true;
+    }
+    if(FileIsExist(finalPath))
+    {
+        if(!FileIsExist(donePath) &&
+           RecoverCompletedChunk(finalPath, donePath, prefix, symbol, chunkStart,
+                                 chunkEnd, signature, legacySignature))
+            return true;
+        PrintFormat("[TRAIN-EXPORT] preserving unverified existing output %s", prefix);
+        return false;
+    }
+    RemoveStaleArtifact(tempPath);
+    RemoveStaleArtifact(doneTempPath);
+    if(g_sizeScanFailed)
+        return false;
+
+    int warmupSeconds = InpWarmupBars * (int)PeriodSeconds(InpExportTimeframe);
+    datetime copyStart = chunkStart - warmupSeconds;
     MqlRates rates[];
     ArraySetAsSeries(rates, false);
-    ResetLastError();
-    int copied = CopyRates(g_contexts[ctxIdx].symbol, timeframe, fromDate, toDate, rates);
-    if(copied <= 0)
+    int copied = 0;
+    if(!WaitForRates(symbol, copyStart, chunkEnd, rates))
+        return false;
+    copied = ArraySize(rates);
+    datetime currentBarStart = 0;
+    if(InpToDate == 0)
     {
-        PrintFormat("[TRAIN-EXPORT] No rates for %s %s | err=%d",
-                    g_contexts[ctxIdx].symbol, EnumToString(timeframe), GetLastError());
+        int periodSeconds = (int)PeriodSeconds(InpExportTimeframe);
+        currentBarStart = TimeCurrent() - TimeCurrent() % periodSeconds;
+    }
+
+    string header = BuildCSVHeader() + "\r\n";
+    if((ulong)StringLen(header) > RemainingDatasetBytes())
+    {
+        g_budgetLimited = true;
+        return false;
+    }
+    int handle = FileOpen(tempPath, FILE_WRITE | FILE_TXT | FILE_ANSI);
+    if(handle == INVALID_HANDLE)
+    {
+        PrintFormat("[TRAIN-EXPORT] cannot open %s err=%d", tempPath, GetLastError());
         return false;
     }
 
-    int digits = (int)SymbolInfoInteger(g_contexts[ctxIdx].symbol, SYMBOL_DIGITS);
-    int warmupSkipped = 0;
-    bool warmedUp = false;
-    int diagBars = 0;   // WFO signal-tap diagnostic counter (first few bars only)
-    int sigCount[STRATEGY_COUNT] = {0};  // total non-zero signals per strategy (whole run)
+    if(!FileWriteString(handle, header))
+    {
+        FileClose(handle);
+        FileDelete(tempPath);
+        PrintFormat("[TRAIN-EXPORT] header write failed %s err=%d", tempPath, GetLastError());
+        return false;
+    }
+    ulong chunkBytes = (ulong)StringLen(header);
+    g_datasetBytes += chunkBytes;
+    ulong checksum = HashText(header, 14695981039346656037);
+    int rows = 0;
+    int skippedRows = 0;
+    int windowRates = 0;
+    datetime firstWritten = 0;
+    datetime lastWritten = 0;
+    datetime cachedTickDay = 0;
+    bool cachedTickDayReady = false;
+    MqlTick dayTicks[];
+    int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+    int familyId = FamilyIdForSymbol(symbol);
+    int assetClass = AssetClassForSymbol(symbol);
 
-    PrintFormat("[TRAIN-EXPORT] Processing %s | bars=%d | building engines...",
-                g_contexts[ctxIdx].symbol, copied);
-
-    // Forward-iterate bars to warm up engines and export data
     for(int i = 0; i < copied; i++)
     {
-        // --- Update engines at each bar ---
+        if(rates[i].time < chunkStart || rates[i].time > toDate ||
+           (currentBarStart > 0 && rates[i].time >= currentBarStart))
+            continue;
+        windowRates++;
 
-        if(InpExportRegimeData && g_contexts[ctxIdx].regimeEngine != NULL)
-            g_contexts[ctxIdx].regimeEngine.Update(g_contexts[ctxIdx].symbol, timeframe);
-
-        if(InpExportRegimeData && g_contexts[ctxIdx].hurstEngine != NULL)
-            g_contexts[ctxIdx].hurstEngine.Update();
-
-        if(InpExportRegimeData && g_contexts[ctxIdx].ouEngine != NULL)
-            g_contexts[ctxIdx].ouEngine.Update();
-
-        // OFI engine - simulate tick from bar data
-        if(InpExportRegimeData && g_contexts[ctxIdx].ofiEngine != NULL)
+        string row = StringFormat(
+            "%s,%s,%s,%s,%s,%s,%s,%I64d,%d",
+            symbol, EnumToString(InpExportTimeframe),
+            TimeToString(rates[i].time, TIME_DATE | TIME_SECONDS),
+            DoubleToString(rates[i].open, digits), DoubleToString(rates[i].high, digits),
+            DoubleToString(rates[i].low, digits), DoubleToString(rates[i].close, digits),
+            (long)rates[i].tick_volume, (int)rates[i].spread
+        );
+        datetime tickDay = rates[i].time - rates[i].time % 86400;
+        if(tickDay != cachedTickDay)
         {
-            double midPrice = (rates[i].high + rates[i].low) / 2.0;
-            double tickVol = (double)rates[i].tick_volume;
-            double bid = rates[i].close;
-            double ask = rates[i].close;
-            if(rates[i].close > rates[i].open)
-                ask = rates[i].high;
-            else
-                bid = rates[i].low;
-            g_contexts[ctxIdx].ofiEngine.OnTick(midPrice, tickVol, bid, ask);
+            cachedTickDay = tickDay;
+            cachedTickDayReady = false;
+            ArrayResize(dayTicks, 0);
+            long dayFromMs = ((long)tickDay - (long)PeriodSeconds(InpExportTimeframe)) * 1000;
+            long dayToMs = ((long)tickDay + 86400) * 1000 - 1;
+            if(InpToDate == 0 && tickDay == currentBarStart - currentBarStart % 86400)
+                dayToMs = (long)currentBarStart * 1000 - 1;
+            cachedTickDayReady = CAIFeatureVectorBuilder::CopyTicksRangeReady(
+                symbol, dayTicks, dayFromMs, dayToMs
+            ) > 0;
         }
 
-        // VPIN filter - simulate tick from bar data
-        if(InpExportRegimeData && g_contexts[ctxIdx].vpinFilter != NULL)
+        int shift = iBarShift(symbol, InpExportTimeframe, rates[i].time, false);
+        double features[];
+        bool ticksReady = false;
+        bool rowReady = (shift >= 1 && rates[i].spread >= 0 && cachedTickDayReady);
+        if(rowReady)
+            rowReady = CAIFeatureVectorBuilder::BuildNNFeatureVectorAtTimeFromTicks(
+                symbol, InpExportTimeframe, features, shift,
+                (long)rates[i].time * 1000, dayTicks, ticksReady);
+        if(rowReady)
+            rowReady = (ticksReady && ArraySize(features) == FEATURE_VECTOR_SIZE);
+        if(!rowReady)
         {
-            double tickPrice = rates[i].close;
-            double tickVol = (double)rates[i].tick_volume;
-            g_contexts[ctxIdx].vpinFilter.OnTick(tickPrice, tickVol);
+            if(chunkEnd > TimeCurrent())
+                PrintFormat("[TRAIN-EXPORT] native row unavailable %s time=%s shift=%d spread=%d ticks=%d built=%d ready=%d size=%d",
+                            symbol, TimeToString(rates[i].time), shift, (int)rates[i].spread,
+                            cachedTickDayReady, ticksReady, rowReady, ArraySize(features));
+            skippedRows++;
+            continue;
         }
 
-        // Strategy evaluation on new bar
-        if(InpExportStrategySignals || InpExportConsensusData)
+        for(int feature = 0; feature < FEATURE_VECTOR_SIZE; feature++)
+            row += StringFormat(",%.10f", features[feature]);
+        row += StringFormat(",%d,%d", familyId, assetClass);
+        string line = row + "\r\n";
+        ulong lineBytes = (ulong)StringLen(line);
+        if(lineBytes > RemainingDatasetBytes())
         {
-            if(g_contexts[ctxIdx].strategyManager != NULL)
-                g_contexts[ctxIdx].strategyManager.OnNewBar(g_contexts[ctxIdx].symbol, timeframe);
+            g_budgetLimited = true;
+            break;
         }
 
-        if(!warmedUp)
+        if(!FileWriteString(handle, line))
         {
-            if(!AllEnginesWarmedUp(ctxIdx))
-            {
-                warmupSkipped++;
-                continue;
-            }
-            warmedUp = true;
-            PrintFormat("[TRAIN-EXPORT] %s warmed up after %d bars", g_contexts[ctxIdx].symbol, warmupSkipped);
+            FileClose(handle);
+            FileDelete(tempPath);
+            g_datasetBytes -= chunkBytes;
+            PrintFormat("[TRAIN-EXPORT] row write failed %s err=%d", tempPath, GetLastError());
+            return false;
         }
-
-        // --- Build CSV row ---
-
-        // Section 1: Core OHLCV
-        int shift = iBarShift(g_contexts[ctxIdx].symbol, timeframe, rates[i].time, false);
-        long spreadVal = SymbolInfoInteger(g_contexts[ctxIdx].symbol, SYMBOL_SPREAD);
-
-        string row = StringFormat("%s,%s,%s,%s,%s,%s,%I64d,%I64d",
-                                  g_contexts[ctxIdx].symbol,
-                                  TimeToString(rates[i].time, TIME_DATE | TIME_SECONDS),
-                                  DoubleToString(rates[i].open, digits),
-                                  DoubleToString(rates[i].high, digits),
-                                  DoubleToString(rates[i].low, digits),
-                                  DoubleToString(rates[i].close, digits),
-                                  (long)rates[i].tick_volume,
-                                  spreadVal);
-
-        // Section 2: AI Feature Vector
-        if(InpExportFeatureVectors)
-        {
-            double features[];
-            if(shift < 1 || !CAIFeatureVectorBuilder::BuildNNFeatureVector(g_contexts[ctxIdx].symbol, timeframe, features, shift))
-            {
-                // Emit an empty feature row if feature extraction fails
-                for(int f = 0; f < FEATURE_VECTOR_SIZE; f++)
-                    row += ",";
-                rowsWritten++;
-                FileWriteString(fileHandle, row + "\r\n");
-                continue;
-            }
-            for(int f = 0; f < ArraySize(features); f++)
-                row += StringFormat(",%.10f", features[f]);
-        }
-
-        // Section 3: Regime Features
-        if(InpExportRegimeData)
-        {
-            // Regime engine snapshot
-            SRegimeSnapshot regSnap;
-            if(g_contexts[ctxIdx].regimeEngine != NULL)
-                regSnap = g_contexts[ctxIdx].regimeEngine.GetSnapshot();
-
-            row += StringFormat(",%d,%d,%.6f,%d",
-                                (int)regSnap.state,
-                                (int)regSnap.detailedRegime,
-                                regSnap.regimeConfidence,
-                                regSnap.regimeStabilityBars);
-            row += StringFormat(",%.6f,%.6f,%d,%d",
-                                regSnap.trendStrength,
-                                regSnap.volatilityPercentile,
-                                regSnap.compression ? 1 : 0,
-                                regSnap.spreadShock ? 1 : 0);
-
-            SHurstSnapshot hurstSnap;
-            if(g_contexts[ctxIdx].hurstEngine != NULL)
-                hurstSnap = g_contexts[ctxIdx].hurstEngine.GetSnapshot();
-
-            row += StringFormat(",%.6f,%d,%.6f",
-                                hurstSnap.hurstValue,
-                                (int)hurstSnap.regime,
-                                hurstSnap.confidence);
-
-            SOUSnapshot ouSnap;
-            if(g_contexts[ctxIdx].ouEngine != NULL)
-                ouSnap = g_contexts[ctxIdx].ouEngine.GetSnapshot();
-
-            row += StringFormat(",%.10f,%.6f,%.10f,%.2f,%.6f,%.6f",
-                                ouSnap.theta,
-                                ouSnap.mu,
-                                ouSnap.sigma,
-                                ouSnap.halfLife,
-                                ouSnap.ouZScore,
-                                ouSnap.signalQuality);
-
-            SVPINSnapshot vpinSnap;
-            if(g_contexts[ctxIdx].vpinFilter != NULL)
-                vpinSnap = g_contexts[ctxIdx].vpinFilter.GetSnapshot();
-
-            row += StringFormat(",%.6f,%d,%.4f",
-                                vpinSnap.vpinValue,
-                                (int)vpinSnap.toxicityRegime,
-                                vpinSnap.positionSizeMultiplier);
-
-            SOFISnapshot ofiSnap;
-            if(g_contexts[ctxIdx].ofiEngine != NULL)
-                g_contexts[ctxIdx].ofiEngine.GetSnapshot(ofiSnap);
-
-            row += StringFormat(",%.6f,%.6f",
-                                ofiSnap.compositeOFI,
-                                ofiSnap.buyPressureRatio);
-        }
-
-        // Section 4: Strategy Signals
-        if(InpExportStrategySignals)
-        {
-            for(int s = 0; s < STRATEGY_COUNT; s++)
-            {
-                double conf = 0.0;
-                int signal = 0;
-                if(g_contexts[ctxIdx].strategies[s] != NULL)
-                {
-                    ENUM_TRADE_SIGNAL sig = g_contexts[ctxIdx].strategies[s].GetSignal(conf);
-                    signal = (int)sig;
-                    if(signal != 0)
-                        sigCount[s]++;
-                }
-                row += StringFormat(",%d,%.6f", signal, conf);
-            }
-        }
-
-        // --- WFO SIGNAL-TAP DIAGNOSTIC -------------------------------------
-        // Log each strategy's decision-reason tag for the first few bars so we
-        // can see exactly WHY the exported *_signal columns are all zero
-        // (walk-forward validation is impossible without real signals).
-        if(diagBars < 5 && InpExportStrategySignals)
-        {
-            string dbuf = "";
-            for(int s = 0; s < STRATEGY_COUNT; s++)
-            {
-                CStrategyBase* bp = dynamic_cast<CStrategyBase*>(g_contexts[ctxIdx].strategies[s]);
-                string tag = (bp != NULL) ? bp.GetLastDecisionReasonTag() : "NO_BASE_PTR";
-                dbuf += StringFormat("%s=%s; ", STRATEGY_NAMES[s], tag);
-            }
-            PrintFormat("[TRAIN-DIAG] %s bar=%s | %s",
-                        g_contexts[ctxIdx].symbol,
-                        TimeToString(rates[i].time, TIME_DATE | TIME_SECONDS), dbuf);
-            diagBars++;
-        }
-
-        // Section 5: Consensus Metrics
-        if(InpExportConsensusData)
-        {
-            double consensusConf = 0.0;
-            int confluence = 0;
-            int consensusSignal = 0;
-            double buyScore = 0.0, sellScore = 0.0;
-            int eligibleVoters = 0, decisionClass = 0;
-            double conviction = 0.0, dirQuality = 0.0;
-            int dominantCluster = 0;
-
-            if(g_contexts[ctxIdx].strategyManager != NULL)
-            {
-                string trainingIntentId = CIntentTrace::BuildId(g_contexts[ctxIdx].symbol, rates[i].time,
-                                                                 InpExportTimeframe, EVAL_MODE_NEW_BAR,
-                                                                 "TRAINING");
-                ENUM_TRADE_SIGNAL sig = g_contexts[ctxIdx].strategyManager.GetConsensusSignalForSymbolWithConfluenceMode(
-                    g_contexts[ctxIdx].symbol, consensusConf, confluence, EVAL_MODE_NEW_BAR, trainingIntentId);
-                consensusSignal = (int)sig;
-
-                SConsensusDecisionContext decCtx;
-                if(g_contexts[ctxIdx].strategyManager.GetLastDecisionContext(decCtx))
-                {
-                    buyScore = decCtx.buyScore;
-                    sellScore = decCtx.sellScore;
-                    eligibleVoters = decCtx.eligibleLiveVoterCount;
-                    decisionClass = decCtx.decisionClass;
-                    conviction = decCtx.convictionScore;
-                    dirQuality = decCtx.directionalQuality;
-                    dominantCluster = (int)decCtx.dominantCluster;
-                }
-            }
-
-            row += StringFormat(",%d,%.6f,%d", consensusSignal, consensusConf, confluence);
-            row += StringFormat(",%.6f,%.6f", buyScore, sellScore);
-            row += StringFormat(",%d,%d", eligibleVoters, decisionClass);
-            row += StringFormat(",%.6f,%.6f,%d", conviction, dirQuality, dominantCluster);
-        }
-
-        // Section 6: Target Labels
-        if(InpExportTargetLabels)
-        {
-            double atrVal = GetATRAtBar(g_contexts[ctxIdx].symbol, timeframe, shift);
-            for(int h = 0; h < g_labelHorizonCount; h++)
-            {
-                int label = ComputeTripleBarrierLabel(rates, i, copied, atrVal, g_labelHorizons[h]);
-                row += StringFormat(",%d", label);
-            }
-        }
-
-        FileWriteString(fileHandle, row + "\r\n");
-        rowsWritten++;
+        checksum = HashText(line, checksum);
+        g_datasetBytes += lineBytes;
+        chunkBytes += lineBytes;
+        rows++;
+        if(firstWritten == 0)
+            firstWritten = rates[i].time;
+        lastWritten = rates[i].time;
     }
 
-    PrintFormat("[TRAIN-EXPORT] %s %s | total_bars=%d | warmup_skipped=%d | rows_exported=%d",
-                g_contexts[ctxIdx].symbol, EnumToString(timeframe), copied, warmupSkipped, copied - warmupSkipped);
+    FileClose(handle);
+    PrintFormat("[TRAIN-EXPORT] rate window %s copied=%d window=%d array=%d first=%s last=%s requested=%s..%s",
+                symbol, copied, windowRates, ArraySize(rates),
+                copied > 0 ? TimeToString(rates[0].time) : "none",
+                copied > 0 ? TimeToString(rates[copied - 1].time) : "none",
+                TimeToString(copyStart), TimeToString(chunkEnd));
+    if(rows == 0 || skippedRows > 0 || g_budgetLimited)
+    {
+        FileDelete(tempPath);
+        g_datasetBytes -= chunkBytes;
+        PrintFormat("[TRAIN-EXPORT] incomplete native rows %s %s..%s rows=%d skipped=%d",
+                    symbol, TimeToString(chunkStart), TimeToString(chunkEnd), rows, skippedRows);
+        return false;
+    }
 
-    // WFO SIGNAL-TAP SUMMARY: how many non-zero signals each strategy emitted
-    // over the WHOLE run. If every strategy shows 0, the signal tap is broken
-    // (walk-forward validation is impossible) and the first-5-bars [TRAIN-DIAG]
-    // lines above show the reject reason.
-    string summ = "";
-    for(int s = 0; s < STRATEGY_COUNT; s++)
-        summ += StringFormat("%s=%d; ", STRATEGY_NAMES[s], sigCount[s]);
-    PrintFormat("[TRAIN-DIAG-SUM] %s | non-zero signals -> %s", g_contexts[ctxIdx].symbol, summ);
+    ulong fileBytes = 0;
+    if(!TryFileBytes(tempPath, fileBytes))
+    {
+        FileDelete(tempPath);
+        g_datasetBytes -= chunkBytes;
+        return false;
+    }
+    string metadata = BuildChunkMetadata(prefix + ".csv", symbol, firstWritten,
+                                         lastWritten, chunkStart, chunkEnd, rows,
+                                         fileBytes, checksum, signature);
+    if((ulong)StringLen(metadata) > RemainingDatasetBytes())
+    {
+        FileDelete(tempPath);
+        g_datasetBytes -= chunkBytes;
+        g_budgetLimited = true;
+        return false;
+    }
+
+    int doneHandle = FileOpen(doneTempPath, FILE_WRITE | FILE_TXT | FILE_ANSI);
+    if(doneHandle == INVALID_HANDLE || !FileWriteString(doneHandle, metadata))
+    {
+        if(doneHandle != INVALID_HANDLE)
+            FileClose(doneHandle);
+        FileDelete(doneTempPath);
+        FileDelete(tempPath);
+        g_datasetBytes -= chunkBytes;
+        PrintFormat("[TRAIN-EXPORT] completion metadata staging failed %s", doneTempPath);
+        return false;
+    }
+    FileClose(doneHandle);
+    ulong metadataBytes = 0;
+    if(!TryFileBytes(doneTempPath, metadataBytes))
+    {
+        FileDelete(doneTempPath);
+        FileDelete(tempPath);
+        g_datasetBytes -= chunkBytes;
+        return false;
+    }
+    g_datasetBytes += metadataBytes;
+
+    if(!FileMove(tempPath, 0, finalPath, FILE_REWRITE))
+    {
+        FileDelete(doneTempPath);
+        FileDelete(tempPath);
+        g_datasetBytes -= chunkBytes;
+        g_datasetBytes -= metadataBytes;
+        PrintFormat("[TRAIN-EXPORT] atomic publish failed %s err=%d", finalPath, GetLastError());
+        return false;
+    }
+    if(!FileMove(doneTempPath, 0, donePath, FILE_REWRITE))
+    {
+        PrintFormat("[TRAIN-EXPORT] completion metadata publish pending %s err=%d",
+                    donePath, GetLastError());
+        return false;
+    }
+
+    AddRunChunk(prefix + ".csv", symbol, rows, fileBytes);
+    PrintFormat("[TRAIN-EXPORT] chunk %s rows=%d bytes=%I64u checksum=%016I64X",
+                prefix, rows, fileBytes, checksum);
     return true;
 }
 
-// Cleanup all allocated objects
-void Cleanup()
+string BuildSymbolJson(const string &values[])
 {
-    for(int i = 0; i < ArraySize(g_contexts); i++)
+    string json = "";
+    for(int i = 0; i < ArraySize(values); i++)
     {
-        // NOTE: strategy objects are OWNED by CEnterpriseStrategyManager (registered in
-        // InitializeStrategies). Its destructor tears them down via CStrategyMgrRoster
-        // (Deinit+delete). Deleting them here too caused a double-free / invalid-pointer
-        // crash (StrategyMgrRoster.mqh:392). Do NOT delete g_contexts[i].strategies[s]
-        // directly - let the manager own them. Only delete the manager below.
-
-        // Delete manager
-        if(g_contexts[i].strategyManager != NULL)
-        {
-            delete g_contexts[i].strategyManager;
-            g_contexts[i].strategyManager = NULL;
-        }
-
-        if(g_contexts[i].regimeEngine != NULL)  { delete g_contexts[i].regimeEngine;  g_contexts[i].regimeEngine = NULL;  }
-        if(g_contexts[i].hurstEngine != NULL)   { delete g_contexts[i].hurstEngine;   g_contexts[i].hurstEngine = NULL;   }
-        if(g_contexts[i].ouEngine != NULL)      { delete g_contexts[i].ouEngine;      g_contexts[i].ouEngine = NULL;      }
-        if(g_contexts[i].ofiEngine != NULL)     { delete g_contexts[i].ofiEngine;     g_contexts[i].ofiEngine = NULL;     }
-        if(g_contexts[i].vpinFilter != NULL)    { delete g_contexts[i].vpinFilter;    g_contexts[i].vpinFilter = NULL;    }
-
-        // Delete owned dependencies
-        if(g_contexts[i].tradeManager != NULL)  { delete g_contexts[i].tradeManager;  g_contexts[i].tradeManager = NULL;  }
-        if(g_contexts[i].positionSizer != NULL) { delete g_contexts[i].positionSizer; g_contexts[i].positionSizer = NULL; }
-        if(g_contexts[i].riskManager != NULL)   { delete g_contexts[i].riskManager;   g_contexts[i].riskManager = NULL;   }
+        if(i > 0)
+            json += ",";
+        string value = values[i];
+        StringReplace(value, "\\", "\\\\");
+        StringReplace(value, "\"", "\\\"");
+        json += "\"" + value + "\"";
     }
-
-    ArrayResize(g_contexts, 0);
-    CIndicatorManager::DestroyInstance();
+    return json;
 }
 
-// Expert initialization
-int OnInit()
+void WriteManifest(const string status, const datetime toDate)
 {
-    datetime toDate = (InpToDate > 0) ? InpToDate : TimeCurrent();
-    if(toDate <= InpFromDate)
+    string path = InpOutputDir + "\\manifest.json";
+    string tempPath = path + ".tmp";
+    ulong previousManifestBytes = 0;
+    ulong previousTempBytes = 0;
+    if((FileIsExist(path) && !TryFileBytes(path, previousManifestBytes)) ||
+       (FileIsExist(tempPath) && !TryFileBytes(tempPath, previousTempBytes)))
+        return;
+    if(previousManifestBytes + previousTempBytes > g_datasetBytes)
+        return;
+    int handle = FileOpen(tempPath, FILE_WRITE | FILE_TXT | FILE_ANSI);
+    if(handle == INVALID_HANDLE)
+        return;
+    ulong baseBytes = g_datasetBytes - previousManifestBytes - previousTempBytes;
+    ulong reportedBytes = baseBytes;
+    string manifest = "";
+    for(int attempt = 0; attempt < 3; attempt++)
     {
-        Print("[TRAIN-EXPORT] Invalid date window");
-        ExpertRemove();
-        return INIT_FAILED;
-    }
-
-    // Parse label horizons
-    if(InpExportTargetLabels)
-        ParseLabelHorizons();
-
-    int fileHandle = FileOpen(InpOutputFile, FILE_WRITE | FILE_CSV | FILE_ANSI); // per-terminal MQL5\Files\ (no FILE_COMMON)
-    if(fileHandle == INVALID_HANDLE)
-    {
-        PrintFormat("[TRAIN-EXPORT] Failed to open output file %s | err=%d", InpOutputFile, GetLastError());
-        ExpertRemove();
-        return INIT_FAILED;
-    }
-
-    // Write CSV header
-    string header = BuildCSVHeader();
-    FileWriteString(fileHandle, header + "\r\n");
-
-    // Parse symbols
-    string rawSymbols[];
-    int symbolCount = StringSplit(InpExportSymbols, ',', rawSymbols);
-    ArrayResize(g_contexts, symbolCount);
-
-    // Initialize per-symbol contexts
-    int activeSymbols = 0;
-    for(int i = 0; i < symbolCount; i++)
-    {
-        string symbol = TrimString(rawSymbols[i]);
-        if(symbol == "")
-            continue;
-
-        g_contexts[activeSymbols].symbol = symbol;
-        SymbolSelect(symbol, true);
-
-        PrintFormat("[TRAIN-EXPORT] Initializing %s ...", symbol);
-
-        if(!InitializeEngines(activeSymbols, InpExportTimeframe))
+        manifest = StringFormat(
+            "{\"schema_version\":1,\"status\":\"%s\",\"feature_profile\":\"mt5-native70\","
+            "\"sequence_length\":60,\"feature_count\":70,\"symbols_requested\":[%s],"
+            "\"symbols_missing\":[%s],\"symbols_without_rows\":[%s],"
+            "\"symbols_incomplete\":[%s],\"budget_limited\":%s,\"max_dataset_bytes\":%I64u,"
+            "\"dataset_bytes\":%I64u,\"from_date\":\"%s\",\"to_date\":\"%s\","
+            "\"chunk_days\":%d,\"chunks_this_run\":[%s]}\r\n",
+            status, BuildSymbolJson(g_requestedSymbols), BuildSymbolJson(g_missingSymbols),
+            BuildSymbolJson(g_noRowSymbols), BuildSymbolJson(g_incompleteSymbols),
+            g_budgetLimited ? "true" : "false",
+            InpMaxDatasetBytes, reportedBytes,
+            TimeToString(InpFromDate, TIME_DATE | TIME_SECONDS),
+            TimeToString(toDate, TIME_DATE | TIME_SECONDS),
+            InpChunkDays, g_runChunks
+        );
+        ulong manifestBytes = (ulong)StringLen(manifest);
+        if(baseBytes > InpMaxDatasetBytes || manifestBytes > InpMaxDatasetBytes - baseBytes)
         {
-            PrintFormat("[TRAIN-EXPORT] Engine init failed for %s - skipping", symbol);
-            continue;
+            FileClose(handle);
+            FileDelete(tempPath);
+            g_datasetBytes -= previousTempBytes;
+            return;
         }
+        ulong nextReportedBytes = baseBytes + manifestBytes;
+        if(nextReportedBytes == reportedBytes)
+            break;
+        reportedBytes = nextReportedBytes;
+    }
+    if(!FileWriteString(handle, manifest))
+    {
+        FileClose(handle);
+        FileDelete(tempPath);
+        g_datasetBytes -= previousTempBytes;
+        return;
+    }
+    FileClose(handle);
+    if(!FileMove(tempPath, 0, path, FILE_REWRITE))
+    {
+        FileDelete(tempPath);
+        g_datasetBytes -= previousTempBytes;
+        return;
+    }
+    g_datasetBytes -= previousManifestBytes;
+    g_datasetBytes -= previousTempBytes;
+    ulong manifestBytes = 0;
+    if(!TryFileBytes(path, manifestBytes))
+        return;
+    g_datasetBytes += manifestBytes;
+}
 
-        if(InpExportStrategySignals || InpExportConsensusData)
+bool ExistingChunksFitSchedule(const datetime fromDate,
+                              const datetime toDate,
+                              const int chunkDays)
+{
+    string expected[];
+    int expectedCount = 0;
+    datetime cursor = fromDate;
+    while(cursor < toDate)
+    {
+        datetime end = cursor + (datetime)chunkDays * 86400 - 1;
+        if(end >= toDate)
+            end = toDate;
+        ArrayResize(expected, expectedCount + 1);
+        expected[expectedCount] = DatePart(cursor) + "_" + DatePart(end);
+        expectedCount++;
+        cursor += (datetime)chunkDays * 86400;
+    }
+
+    string name = "";
+    long searchHandle = FileFindFirst(InpOutputDir + "\\*.csv", name, 0);
+    if(searchHandle == INVALID_HANDLE)
+        return true;
+    do
+    {
+        string marker = "_" + EnumToString(InpExportTimeframe) + "_";
+        int markerAt = StringFind(name, marker);
+        if(markerAt < 0)
         {
-            if(!InitializeStrategies(activeSymbols, InpExportTimeframe))
+            PrintFormat("[TRAIN-EXPORT] cannot parse existing chunk schedule %s", name);
+            FileFindClose(searchHandle);
+            return false;
+        }
+        string remainder = StringSubstr(name, markerAt + StringLen(marker));
+        if(StringLen(remainder) != 21 || StringSubstr(remainder, 17, 4) != ".csv")
+        {
+            PrintFormat("[TRAIN-EXPORT] cannot parse existing chunk schedule %s", name);
+            FileFindClose(searchHandle);
+            return false;
+        }
+        string token = StringSubstr(remainder, 0, 17);
+        bool found = false;
+        for(int i = 0; i < expectedCount; i++)
+        {
+            if(expected[i] == token)
             {
-                PrintFormat("[TRAIN-EXPORT] Strategy init failed for %s - skipping", symbol);
-                continue;
+                found = true;
+                break;
             }
         }
-
-        activeSymbols++;
+        if(!found)
+        {
+            PrintFormat("[TRAIN-EXPORT] existing chunk outside declared schedule %s", name);
+            FileFindClose(searchHandle);
+            return false;
+        }
     }
+    while(FileFindNext(searchHandle, name));
+    FileFindClose(searchHandle);
+    return true;
+}
 
-    // Export data for each symbol
-    int rowsWritten = 0;
-    for(int i = 0; i < activeSymbols; i++)
+datetime ResolveExportToDate()
+{
+    if(InpToDate > 0)
+        return InpToDate;
+    datetime now = TimeCurrent();
+    datetime chunkSeconds = (datetime)InpChunkDays * 86400;
+    if(now <= InpFromDate)
+        return InpFromDate + chunkSeconds - 1;
+    datetime chunkStart = InpFromDate + ((now - InpFromDate) / chunkSeconds) * chunkSeconds;
+    return chunkStart + chunkSeconds - 1;
+}
+
+void OnStart()
+{
+    if(InpMaxDatasetBytes > NATIVE70_HARD_MAX_DATASET_BYTES ||
+       InpMaxDatasetBytes <= EXPORT_OVERHEAD_RESERVE || InpChunkDays < 1 ||
+       InpWarmupBars < 256 || InpHistoryWaitMs < 1000 ||
+       InpHistoryWaitMs > 60000 || InpFromDate <= 0)
     {
-        ExportSymbolTrainingData(fileHandle, i, InpExportTimeframe,
-                                 InpFromDate, toDate, rowsWritten);
+        Print("[TRAIN-EXPORT] invalid limits or start date");
+        return;
+    }
+    datetime toDate = ResolveExportToDate();
+    if(toDate <= InpFromDate)
+    {
+        Print("[TRAIN-EXPORT] invalid date window");
+        return;
+    }
+    if(!FolderCreate(InpOutputDir))
+    {
+        PrintFormat("[TRAIN-EXPORT] cannot create output directory %s", InpOutputDir);
+        return;
     }
 
-    // Cleanup
-    FileClose(fileHandle);
-    Cleanup();
+    g_datasetBytes = DirectoryBytes(InpOutputDir);
+    if(g_sizeScanFailed)
+    {
+        Print("[TRAIN-EXPORT] cannot verify existing dataset byte usage");
+        return;
+    }
+    if(g_datasetBytes > InpMaxDatasetBytes - EXPORT_OVERHEAD_RESERVE)
+    {
+        PrintFormat("[TRAIN-EXPORT] existing dataset bytes %I64u exceed hard cap", g_datasetBytes);
+        return;
+    }
+    if(!ExistingChunksFitSchedule(InpFromDate, toDate, InpChunkDays))
+    {
+        Print("[TRAIN-EXPORT] existing chunks fall outside the declared schedule");
+        return;
+    }
 
-    PrintFormat("[TRAIN-EXPORT] Completed | symbols=%d | rows=%d | file=%s",
-                activeSymbols, rowsWritten, InpOutputFile);
-    PrintFormat("[TRAIN-EXPORT] Common files root: %s",
-                TerminalInfoString(TERMINAL_COMMONDATA_PATH));
+    string rawSymbols[];
+    int symbolCount = StringSplit(InpExportSymbols, ',', rawSymbols);
+    if(symbolCount < 1)
+    {
+        Print("[TRAIN-EXPORT] empty symbol universe");
+        return;
+    }
+    ArrayResize(g_requestedSymbols, symbolCount);
+    ArrayResize(g_symbolHasRows, symbolCount);
+    ArrayResize(g_symbolMissing, symbolCount);
+    ArrayResize(g_symbolIncomplete, symbolCount);
+    ArrayResize(g_symbolVisited, symbolCount);
+    ArrayInitialize(g_symbolHasRows, false);
+    ArrayInitialize(g_symbolMissing, false);
+    ArrayInitialize(g_symbolIncomplete, false);
+    ArrayInitialize(g_symbolVisited, false);
+    for(int symbolIndex = 0; symbolIndex < symbolCount; symbolIndex++)
+        g_requestedSymbols[symbolIndex] = TrimString(rawSymbols[symbolIndex]);
+    int exportedSymbols = 0;
+    string signature = StringFormat(
+        "v4|%s|%d|%d|%d", EnumToString(InpExportTimeframe),
+        FEATURE_VECTOR_SIZE, InpChunkDays, InpWarmupBars
+    );
+    string legacySignature = StringFormat(
+        "v3|%s|%d|%d|%d", EnumToString(InpExportTimeframe),
+        FEATURE_VECTOR_SIZE, InpChunkDays, InpWarmupBars
+    );
 
-    ExpertRemove();
-    return INIT_SUCCEEDED;
+    long historyCharts[];
+    ArrayResize(historyCharts, symbolCount);
+    ArrayInitialize(historyCharts, 0);
+    for(int symbolIndex = 0; symbolIndex < symbolCount && !g_budgetLimited; symbolIndex++)
+    {
+        string symbol = TrimString(rawSymbols[symbolIndex]);
+        if(symbol == "")
+            continue;
+        if(!SymbolSelect(symbol, true))
+        {
+            g_symbolMissing[symbolIndex] = true;
+            ArrayResize(g_missingSymbols, ArraySize(g_missingSymbols) + 1);
+            g_missingSymbols[ArraySize(g_missingSymbols) - 1] = symbol;
+            PrintFormat("[TRAIN-EXPORT] exact broker symbol unavailable: %s", symbol);
+            continue;
+        }
+
+        long historyChart = ChartOpen(symbol, InpExportTimeframe);
+        if(historyChart <= 0)
+        {
+            g_symbolVisited[symbolIndex] = true;
+            g_symbolIncomplete[symbolIndex] = true;
+            PrintFormat("[TRAIN-EXPORT] cannot synchronize chart history %s err=%d", symbol, GetLastError());
+            continue;
+        }
+
+        historyCharts[symbolIndex] = historyChart;
+        g_symbolVisited[symbolIndex] = true;
+        exportedSymbols++;
+    }
+
+    int chunkSeconds = InpChunkDays * 86400;
+    int chunkCount = (int)((toDate - InpFromDate + chunkSeconds - 1) / chunkSeconds);
+    for(int chunkIndex = chunkCount - 1; chunkIndex >= 0 && !g_budgetLimited; chunkIndex--)
+    {
+        for(int symbolIndex = 0; symbolIndex < symbolCount && !g_budgetLimited; symbolIndex++)
+        {
+            if(historyCharts[symbolIndex] <= 0)
+                continue;
+            string symbol = TrimString(rawSymbols[symbolIndex]);
+            datetime chunkStart = InpFromDate + (datetime)chunkIndex * chunkSeconds;
+            datetime chunkEnd = chunkStart + (datetime)chunkSeconds - 1;
+            if(chunkEnd >= toDate)
+                chunkEnd = toDate;
+            string chunkSignature = signature + "|" + symbol + "|" +
+                                    TimeToString(chunkStart, TIME_DATE | TIME_MINUTES | TIME_SECONDS) + "|" +
+                                    TimeToString(chunkEnd, TIME_DATE | TIME_MINUTES | TIME_SECONDS);
+            string legacyChunkSignature = legacySignature + "|" + symbol + "|" +
+                                          DatePart(chunkStart) + "|" + DatePart(chunkEnd);
+            if(ExportChunk(symbol, chunkStart, chunkEnd, toDate,
+                           chunkSignature, legacyChunkSignature))
+                g_symbolHasRows[symbolIndex] = true;
+            else
+                g_symbolIncomplete[symbolIndex] = true;
+        }
+    }
+
+    for(int symbolIndex = 0; symbolIndex < symbolCount; symbolIndex++)
+    {
+        long historyChart = historyCharts[symbolIndex];
+        if(historyChart > 0)
+            ChartClose(historyChart);
+    }
+
+    for(int symbolIndex = 0; symbolIndex < symbolCount; symbolIndex++)
+    {
+        if(g_symbolMissing[symbolIndex])
+            continue;
+        if(g_budgetLimited && !g_symbolVisited[symbolIndex])
+        {
+            ArrayResize(g_noRowSymbols, ArraySize(g_noRowSymbols) + 1);
+            g_noRowSymbols[ArraySize(g_noRowSymbols) - 1] = g_requestedSymbols[symbolIndex];
+            continue;
+        }
+        if(g_symbolHasRows[symbolIndex])
+        {
+            if(g_symbolIncomplete[symbolIndex])
+            {
+                ArrayResize(g_incompleteSymbols, ArraySize(g_incompleteSymbols) + 1);
+                g_incompleteSymbols[ArraySize(g_incompleteSymbols) - 1] = g_requestedSymbols[symbolIndex];
+            }
+            continue;
+        }
+        ArrayResize(g_noRowSymbols, ArraySize(g_noRowSymbols) + 1);
+        g_noRowSymbols[ArraySize(g_noRowSymbols) - 1] = g_requestedSymbols[symbolIndex];
+    }
+    string status = (ArraySize(g_missingSymbols) == 0 &&
+                     ArraySize(g_noRowSymbols) == 0 &&
+                     ArraySize(g_incompleteSymbols) == 0 && !g_budgetLimited) ? "complete" : "partial";
+    WriteManifest(status, toDate);
+    PrintFormat("[TRAIN-EXPORT] finished status=%s available_symbols=%d missing_symbols=%d no_row_symbols=%d bytes=%I64u/%I64u",
+                status, exportedSymbols, ArraySize(g_missingSymbols), ArraySize(g_noRowSymbols),
+                g_datasetBytes, InpMaxDatasetBytes);
+    CIndicatorManager::DestroyInstance();
 }
-
-// Expert deinitialization
-void OnDeinit(const int reason)
-{
-    Cleanup();
-}
-
-// Tick handler (unused - one-shot exporter)
-void OnTick()
-{
-}
-
