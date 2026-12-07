@@ -72,18 +72,6 @@ private:
         return minLot;
     }
 
-    double GetValidatedLotStep(const string symbol)
-    {
-        double lotStep = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
-        if(lotStep <= 0.0 || !MathIsValidNumber(lotStep))
-        {
-            PrintFormat("[STATARB] WARNING: Invalid SYMBOL_VOLUME_STEP for %s (returned %.6f), using fallback 0.01",
-                       symbol, lotStep);
-            lotStep = 0.01;  // Safe fallback
-        }
-        return lotStep;
-    }
-
 public:
     CStatisticalArbitrageStrategy(const string name = "Statistical Arbitrage v1.0", int magic = 0) :
         CStrategyBase(name, magic),
@@ -413,26 +401,6 @@ private:
         return signal;
     }
 
-    // Validates and logs the pair intent only - CTradeManager owns order execution
-        bool ExecutePairTrade(const string symbol1, const string symbol2, double hedgeRatio, ENUM_TRADE_SIGNAL direction)
-        {
-            CUnifiedRiskManager* riskMgr = GetUnifiedRiskManager();
-            if(riskMgr == NULL)
-                return false;
-
-            double lot1 = GetValidatedMinLot(symbol1);
-            double minLot2 = GetValidatedMinLot(symbol2);
-            double lotStep2 = GetValidatedLotStep(symbol2);
-            double lot2 = MathMax(minLot2, MathFloor(hedgeRatio * lot1 / lotStep2) * lotStep2);
-
-            PrintFormat("[STATARB-PAIR] Executing pair | %s %.2f %s + %s %.2f %s | Hedge=%.2f",
-                       symbol1, lot1, direction == TRADE_SIGNAL_BUY ? "BUY" : "SELL",
-                       symbol2, lot2, direction == TRADE_SIGNAL_BUY ? "SELL" : "BUY",
-                       hedgeRatio);
-
-            return true;
-        }
-
     // OU half-life filter: reversion speed must sit inside the 2.0 - 20.0 band
     bool ValidHalfLife()
     {
@@ -446,20 +414,6 @@ private:
 
         double halfLife = m_ouEngine.GetHalfLife();
         return (halfLife >= 2.0 && halfLife <= 20.0);
-    }
-
-    // Cointegration stand-in: both paths gate on the Python correlation matrix, so a pair
-    // needs correlation >= m_minCorrelation. No cointegration test is actually run here.
-    bool IsCointegrated(const string symbol1, const string symbol2)
-    {
-        if(m_pythonBridge != NULL && m_pythonBridge.IsConnected())
-        {
-            double correlation = GetPairCorrelation(symbol1, symbol2);
-            return correlation >= m_minCorrelation;
-        }
-
-        double correlation = GetPairCorrelation(symbol1, symbol2);
-        return correlation >= m_minCorrelation;
     }
 };
 

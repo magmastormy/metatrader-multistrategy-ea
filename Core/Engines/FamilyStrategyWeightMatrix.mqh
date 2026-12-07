@@ -128,17 +128,6 @@ public:
       return mult;
    }
 
-   SFamilyClusterWeights GetFamilyWeights(ENUM_DERIV_FAMILY family) const
-   {
-      if(!m_initialized || (int)family < 0 || (int)family >= 19)
-      {
-         SFamilyClusterWeights def;
-         def.trend = 1.0; def.meanReversion = 1.0; def.structure = 1.0; def.scalp = 1.0;
-         return def;
-      }
-      return m_weights[(int)family];
-   }
-
    bool IsInitialized() const { return m_initialized; }
 
 // Get heartbeat string for periodic logging

@@ -65,9 +65,11 @@ input double   InpPortfolioRiskStopFallbackPoints = 100.0;
 input group "Portfolio & Position Limits";
 input int      InpMaxPositionsTotal = 15;
 input int      InpMaxPositionsPerSymbol = 5;
+input double   InpMaxSymbolLotCap = 0.0;      // 0 = off; per-symbol lot size cap (binds on size, not gate)
 input int      InpMaxTradeSendsPerCycle = 3;
 input int      InpMinSecondsBetweenTrades = 10;
 input int      InpMaxPositionsSameBase = 3;
+input int      InpMaxPositionsPerFamily = 4;   // max EA-owned positions per Deriv asset family (1..N; default 4, was hard-coded at 2 for Crash/Boom/Step/Jump/Hybrid)
 
 input group "Symbol Universe & Liquidity";
 // Broker-native names are authoritative; no chart symbol or suffix alias is injected.
@@ -82,9 +84,9 @@ input long     InpSymbolMinDailyVolumeLots = 1000;
 input bool     InpSymbolEnableVolumeCheck = true;
 
 input group "Strategies - Classic Set";
-input bool     InpEnableMomentum = true;
+input bool     InpEnableMomentum = false;   // disabled per operator request: let SMC / Range Compression / RSI2 Pullback test without Momentum dominating consensus
 input bool     InpEnableTrend = true;
-input bool     InpEnableSupportResistance = true;
+input bool     InpEnableSupportResistance = false;   // disabled per operator request: S/SR was firing despite operator off; re-enable after consensus audit
 input bool     InpEnableCandlestick = true;
 input bool     InpCandlestickRequireTrend = false;
 input bool     InpEnableMeanReversion = true;
@@ -105,6 +107,7 @@ input bool     InpEnableOpeningRangeBreakout = true;
 input bool     InpEnableICTSessionGap = true;
 input bool     InpEnableICTStructureShift = true;
 input bool     InpUseSymbolClassProfiles = false;
+input ENUM_STRATEGY_INDEX InpSingleStrategy = SI_NONE;   // SI_NONE = all strategies; any SI_* = only that strategy runs at will
 
 // FINDING 0 (STRATEGY_AUDIT_2026-08-14): when true, the consensus execution path
 // uses each strategy's designed stop-loss / take-profit (in pips) instead of the
@@ -329,7 +332,7 @@ input double   InpLossGuardAdverseMomentumATR = 0.5;             // close when p
 input int      InpLossGuardConsecutiveLossLimit = 3;             // >0 also ARMS the whole guard: 0 and the flag off = path dormant
 input int      InpLossGuardConsecutiveLossCooldownSec = 1800;    // pause on the guard after that many guard-realized losses
 input double   InpLossGuardDailyLossCircuitBreakerPct = 50.0;    // of InpMaxDailyRisk, counted from guard closes only
-input double   InpLossGuardPositionLossLimitPct = 75.0;          // close at this fraction of the position's own SL distance
+input double   InpLossGuardPositionLossLimitPct = 0.0;           // 0 = off; close at this fraction of the position's own SL distance when armed
 
 input group "Emergency & Unprotected Remediation";
 input bool     InpEmergencyFlattenAllAccountPositions = false; // true = emergency flatten may close positions this EA did not open (manual trades / other EAs). Off by default (Batch 168).
@@ -739,6 +742,7 @@ void PopulateSharedOrchestratorConfig(SOrchestratorConfig &config)
     config.dormancyStrikeBars = MathMax(1, InpDormancyStrikeBars);
     config.dormancyCooldownMinutes = MathMax(1, InpDormancyCooldownMinutes);
     config.maxPositionsSameBase = InpMaxPositionsSameBase;
+    config.maxFamilyPositions = MathMax(1, InpMaxPositionsPerFamily);
     config.enableClusterRiskGovernance = InpEnableClusterRiskGovernance;
     config.enableClusterMutex = InpEnableClusterMutex;
     config.riskMaxConcurrentPerCluster = InpRiskMaxConcurrentPerCluster;

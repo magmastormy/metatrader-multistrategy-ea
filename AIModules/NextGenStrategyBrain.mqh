@@ -339,91 +339,14 @@ public:
         return true;
     }
 
-    void GetPerformanceStats(double &totalReturn, double &winRate, int &brainTotalTrades)
-    {
-        totalReturn = m_totalReturn;
-        brainTotalTrades = m_totalTrades;
-        winRate = (m_totalTrades > 0) ? (double)m_winningTrades / m_totalTrades : 0.0;
-    }
-
     double GetAccuracy()
     {
         return (m_totalTrades > 0) ? (double)m_winningTrades / m_totalTrades : 0.0;
     }
 
-    int GetTradeCount()
-    {
-        return m_totalTrades;
-    }
-
-    bool SaveAIState(string filename)
-    {
-        int handle = FileOpen(filename, FILE_WRITE | FILE_BIN);
-        if(handle == INVALID_HANDLE)
-            return false;
-
-        WriteCheckpointString(handle, m_symbol);
-        FileWriteInteger(handle, (int)m_timeframe);
-        FileWriteDouble(handle, m_totalReturn);
-        FileWriteInteger(handle, m_totalTrades);
-        FileWriteInteger(handle, m_winningTrades);
-        FileWriteLong(handle, (long)m_lastUpdate);
-        FileWriteDouble(handle, m_confidenceThreshold);
-        FileWriteDouble(handle, m_uncertaintyThreshold);
-        FileWriteInteger(handle, m_useUncertaintyFiltering ? 1 : 0);
-
-        FileClose(handle);
-        return true;
-    }
-
-    string GenerateAIReport()
-    {
-        string report = "=== NextGen AI Strategy Brain Report ===\n";
-        report += StringFormat("Symbol: %s\n", m_symbol);
-        report += StringFormat("Timeframe: %s\n", EnumToString(m_timeframe));
-        report += StringFormat("Total Trades: %d\n", m_totalTrades);
-        report += StringFormat("Win Rate: %.2f%%\n", GetAccuracy() * 100.0);
-        report += StringFormat("Total Return: %.2f\n", m_totalReturn);
-        report += StringFormat("Uses Universal Transformer: %s\n", m_usesUniversalTransformer ? "YES" : "NO");
-
-        if(m_usesUniversalTransformer)
-        {
-            double symbolPerformance = g_universalTransformerService.GetSymbolPerformance(m_symbol);
-            report += StringFormat("Symbol Performance Score: %.3f\n", symbolPerformance);
-        }
-
-        return report;
-    }
-
-    double GetCurrentUncertainty()
-    {
-        if(m_uncertaintyQuantifier == NULL)
-            return 1.0;
-
-        double avgUnc, maxUnc, avgErr;
-        int samples;
-        m_uncertaintyQuantifier.GetUncertaintyStats(avgUnc, maxUnc, avgErr, samples);
-        return avgUnc;
-    }
-
     bool IsInitialized() const
     {
         return m_initialized;
-    }
-
-    string GetRuntimeMode() const
-    {
-        return m_usesUniversalTransformer ? "UNIVERSAL_TRANSFORMER" : "LOCAL_PROCESSING";
-    }
-
-    void SetUseUniversalTransformer(bool useUniversal)
-    {
-        m_usesUniversalTransformer = useUniversal;
-    }
-
-    bool IsUsingUniversalTransformer() const
-    {
-        return m_usesUniversalTransformer;
     }
 };
 

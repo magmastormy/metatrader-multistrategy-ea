@@ -53,7 +53,6 @@ private:
 
     void ResetEvidenceSnapshot(const string symbol, ENUM_TIMEFRAMES timeframe);
     bool RefreshStructuralContext(const string symbol, ENUM_TIMEFRAMES timeframe);
-    void RefreshEvidenceFromEngines(const string symbol);
     double ComputeReadinessScore() const;
     double ComputeContextScore(const ENUM_TRADE_SIGNAL signal) const;
     bool ApplyTrendFilter(ENUM_TRADE_SIGNAL &signal, double &confidence);
@@ -93,10 +92,7 @@ public:
                                    double &confidence);
 
     void SetFilters(SignalFilterSettings &settings);
-    SignalFilterSettings GetFilters() const { return m_filters; }
-    void SetIntrabarContext(const bool intrabarContext) { m_intrabarContext = intrabarContext; }
     void SetSessionWeightManager(CSessionWeightManager* mgr) { m_sessionWeightManager = mgr; }
-    void ApplyFilterPreset(ENUM_FILTER_PRESET preset);
 
     double GetLastEffectiveMinConfidence() const { return m_lastEffectiveMinConfidence; }
     string GetLastFilterName() const { return m_lastFilterName; }
@@ -106,16 +102,9 @@ public:
         void GetLastEvidenceSnapshot(SPipelineEvidenceSnapshot &snapshot) const { snapshot = m_lastEvidence; }
 
         CTrendEngine* GetTrendEngine(const string symbol) { return m_mathRegistry ? m_mathRegistry.GetTrend(symbol) : NULL; }
-        CStructureEngine* GetStructureEngine(const string symbol) { return m_mathRegistry ? m_mathRegistry.GetStructure(symbol) : NULL; }
-        CLiquidityEngine* GetLiquidityEngine(const string symbol) { return m_mathRegistry ? m_mathRegistry.GetLiquidity(symbol) : NULL; }
-        CVolatilityEngine* GetVolatilityEngine(const string symbol) { return m_mathRegistry ? m_mathRegistry.GetVolatility(symbol) : NULL; }
         CRegimeEngine* GetRegimeEngine(const string symbol) { return m_mathRegistry ? m_mathRegistry.GetRegime(symbol) : NULL; }
 
         void SetMathRegistry(CMathematicalEngineRegistry* registry) { m_mathRegistry = registry; }
-
-                void SetBudgetExhausted(const bool exhausted) { m_budgetExhausted = exhausted; m_budgetExhaustedTime = TimeCurrent(); m_budgetExhaustedResetTime = TimeCurrent() + 86400 - (TimeCurrent() % 86400); }
-                void ResetBudgetExhausted() { m_budgetExhausted = false; m_budgetExhaustedTime = 0; m_budgetExhaustedResetTime = 0; }
-                bool IsBudgetExhausted() const { return m_budgetExhausted; }
     };
 
 CUnifiedSignalPipeline::CUnifiedSignalPipeline() :
@@ -243,11 +232,6 @@ bool CUnifiedSignalPipeline::RefreshStructuralContext(const string symbol, ENUM_
                                                               m_cachedContextSymbol, m_cachedContextTimeframe,
                                                               m_cachedContextBarTime, m_cachedContextPrepared,
                                                               m_cachedContextIntrabar, symbol, timeframe);
-}
-
-void CUnifiedSignalPipeline::RefreshEvidenceFromEngines(const string symbol)
-{
-    CSignalPipelineCollector::RefreshEvidenceFromEngines(m_mathRegistry, m_filters, m_lastEvidence, symbol);
 }
 
 double CUnifiedSignalPipeline::ComputeReadinessScore() const
@@ -543,11 +527,6 @@ bool CUnifiedSignalPipeline::ApplyStructureFilter(ENUM_TRADE_SIGNAL &signal, dou
                                                        m_lastFilterName, m_lastFilterReason, signal, confidence);
 }
 
-bool CUnifiedSignalPipeline::IsSyntheticSymbol(const string symbol)
-{
-    return CSignalPipelineNormalizer::IsSyntheticSymbol(symbol);
-}
-
 bool CUnifiedSignalPipeline::ApplyTimeFilter(ENUM_TRADE_SIGNAL &signal, const string symbol)
 {
     return CSignalPipelineFilter::ApplyTimeFilter(m_filters, m_lastFilterName, m_lastFilterReason, signal, symbol);
@@ -565,26 +544,9 @@ bool CUnifiedSignalPipeline::ApplySpreadFilter(const string symbol, double &spre
                                                     symbol, spreadScore, overrideThreshold, atrValue);
 }
 
-double CUnifiedSignalPipeline::CalculateQualityScore(double confidence, int confluence, bool passedFilters,
-                                                      double convictionScore, double readinessScore, double contextScore,
-                                                      double diversityScore, double costScore, double directionalQuality,
-                                                      double supportRatio)
-{
-    return CSignalPipelineWeighter::CalculateQualityScore(confidence, confluence, passedFilters,
-                                                          convictionScore, readinessScore, contextScore,
-                                                          diversityScore, costScore, directionalQuality,
-                                                          supportRatio);
-}
-
 void CUnifiedSignalPipeline::LogFilterResult(const string filter, bool passed, const string reason)
 {
     CSignalPipelineFilter::LogResult(m_lastFilterName, m_lastFilterReason, filter, passed, reason);
-}
-
-void CUnifiedSignalPipeline::ApplyFilterPreset(ENUM_FILTER_PRESET preset)
-{
-    m_filters.ApplyPreset(preset);
-    BuildFilterOrderMap();
 }
 
 #endif // UNIFIED_SIGNAL_PIPELINE_MQH

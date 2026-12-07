@@ -69,14 +69,6 @@ private:
     CPositionSizer*             m_positionSizer;
     CTradeManager*              m_tradeManager;
     CPerformanceAnalytics*      m_performanceAnalytics;
-    CDerivAssetProfiler*        m_derivProfiler;
-    
-    // Stored from Initialize(); no method in this class reads any of these five.
-    CRiskTierManager*           m_riskTierManager;
-    CCompoundingTierManager*    m_compoundingTierManager;
-    CFamilyStrategyWeightMatrix* m_familyWeightMatrix;
-    CSessionWeightManager*      m_sessionWeightManager;
-    CSkewStepAnalyzer*          m_skewStepAnalyzer;
     
     double                      m_minRRDefault;
     double                      m_minRRMeanReversion;
@@ -92,97 +84,7 @@ private:
     double                      m_swingSnapBufferPips;
     int                         m_swingSnapLookbackBars;
     
-    double                      m_minRRByCluster[];
-    
-        int                         m_hybridGateRelaxAfterCycles;
         double                      m_aiStandaloneMinConfidence;
-        double                      m_aiStandaloneRelaxedConfidence;
-        string                      m_symbolCyclesSinceIndicator[];
-        int                         m_symbolCyclesSinceIndicatorValues[];
-        int                         m_symbolCycleCount;
-        string                      m_symbolHybridGateRelaxedKeys[];
-        bool                        m_symbolHybridGateRelaxedValues[];
-        int                         m_symbolHybridGateRelaxedCount;
-    
-    bool ContributorsIncludeIndicator(const string &contributors[])
-    {
-        for(int i = 0; i < ArraySize(contributors); i++)
-            if(CatalogContributorIsIndicator(contributors[i]))
-                return true;
-        return false;
-    }
-    
-    int CountIndicatorContributors(const string &contributors[])
-    {
-        int count = 0;
-        for(int i = 0; i < ArraySize(contributors); i++)
-            if(CatalogContributorIsIndicator(contributors[i]))
-                count++;
-        return count;
-    }
-
-    int GetCyclesSinceIndicatorSignal(const string &symbol)
-    {
-        for(int i = 0; i < m_symbolCycleCount; i++)
-        {
-            if(m_symbolCyclesSinceIndicator[i] == symbol)
-                return m_symbolCyclesSinceIndicatorValues[i];
-        }
-        return 0; // Not found, return 0
-    }
-
-    void SetCyclesSinceIndicatorSignal(const string &symbol, int cycles)
-    {
-        for(int i = 0; i < m_symbolCycleCount; i++)
-        {
-            if(m_symbolCyclesSinceIndicator[i] == symbol)
-            {
-                m_symbolCyclesSinceIndicatorValues[i] = cycles;
-                return;
-            }
-        }
-        if(m_symbolCycleCount < ArraySize(m_symbolCyclesSinceIndicator))
-        {
-            m_symbolCyclesSinceIndicator[m_symbolCycleCount] = symbol;
-            m_symbolCyclesSinceIndicatorValues[m_symbolCycleCount] = cycles;
-            m_symbolCycleCount++;
-        }
-    }
-
-    void IncrementCyclesSinceIndicatorSignal(const string &symbol)
-    {
-        int currentCycles = GetCyclesSinceIndicatorSignal(symbol);
-        SetCyclesSinceIndicatorSignal(symbol, currentCycles + 1);
-    }
-
-    bool GetHybridGateRelaxed(const string &symbol)
-    {
-        for(int i = 0; i < m_symbolHybridGateRelaxedCount; i++)
-        {
-            if(m_symbolHybridGateRelaxedKeys[i] == symbol)
-                return m_symbolHybridGateRelaxedValues[i];
-        }
-        return false; // Not found, default to false
-    }
-
-    void SetHybridGateRelaxed(const string &symbol, bool relaxed)
-    {
-        for(int i = 0; i < m_symbolHybridGateRelaxedCount; i++)
-        {
-            if(m_symbolHybridGateRelaxedKeys[i] == symbol)
-            {
-                m_symbolHybridGateRelaxedValues[i] = relaxed;
-                return;
-            }
-        }
-        if(m_symbolHybridGateRelaxedCount < ArraySize(m_symbolHybridGateRelaxedKeys))
-        {
-            m_symbolHybridGateRelaxedKeys[m_symbolHybridGateRelaxedCount] = symbol;
-            m_symbolHybridGateRelaxedValues[m_symbolHybridGateRelaxedCount] = relaxed;
-            m_symbolHybridGateRelaxedCount++;
-        }
-    }
-
     // Symbols the live-authority ladder sizes under SYMBOL_VOLUME_MIN, counted per symbol for the refusal line.
     string m_authorityBlockSymbols[];
     int    m_authorityBlockCounts[];
@@ -226,40 +128,17 @@ private:
 public:
     CCandidateBuilder() : 
             m_riskManager(NULL), m_positionSizer(NULL), m_tradeManager(NULL),
-            m_performanceAnalytics(NULL), m_derivProfiler(NULL),
+            m_performanceAnalytics(NULL),
             m_minRRDefault(2.0), m_minRRMeanReversion(1.5),
             m_maxSpreadToTpRatio(0.15),
             m_aiDrawdownSizingLimit(0.2), m_antiMartingaleEnabled(true),
             m_maxPositionsPerSymbol(0),
             m_stopAtrTimeframe(0), m_swingSnapAtrMin(0.0), m_swingSnapAtrMax(0.0),
             m_swingSnapBufferPips(5.0), m_swingSnapLookbackBars(15),
-            m_hybridGateRelaxAfterCycles(5), m_aiStandaloneMinConfidence(0.65),
-                m_aiStandaloneRelaxedConfidence(0.65), m_symbolCycleCount(0),
-                m_symbolHybridGateRelaxedCount(0),
-                m_riskTierManager(NULL), m_compoundingTierManager(NULL),
-                m_familyWeightMatrix(NULL), m_sessionWeightManager(NULL),
-                m_skewStepAnalyzer(NULL), m_authorityBlockedTotal(0), m_authorityBlockSymbolsCount(0)
+            m_aiStandaloneMinConfidence(0.65),
+            m_authorityBlockedTotal(0), m_authorityBlockSymbolsCount(0)
             {
-            ArrayResize(m_minRRByCluster, 10);
-            ArrayInitialize(m_minRRByCluster, 2.0);
-            m_minRRByCluster[MEAN_REVERSION_CLUSTER] = 1.5;
-        
-            ArrayResize(m_symbolCyclesSinceIndicator, 50);
-            ArrayResize(m_symbolCyclesSinceIndicatorValues, 50);
-            for(int _i = 0; _i < 50; _i++)
-            {
-                m_symbolCyclesSinceIndicator[_i] = "";
-                m_symbolCyclesSinceIndicatorValues[_i] = 0;
             }
-
-            ArrayResize(m_symbolHybridGateRelaxedKeys, 50);
-            ArrayResize(m_symbolHybridGateRelaxedValues, 50);
-            for(int _j = 0; _j < 50; _j++)
-            {
-                m_symbolHybridGateRelaxedKeys[_j] = "";
-                m_symbolHybridGateRelaxedValues[_j] = false;
-            }
-        }
     
     
     // Shrink-only against the approved lot: the authority ladder tops out at 1.0 and the PROVEN_AI
@@ -340,35 +219,25 @@ public:
 
 
     void SetDependencies(CUnifiedRiskManager* risk, CPositionSizer* sizer, CTradeManager* trade,
-                         CPerformanceAnalytics* perf, CDerivAssetProfiler* derivProf)
+                         CPerformanceAnalytics* perf)
     {
         m_riskManager = risk;
         m_positionSizer = sizer;
         m_tradeManager = trade;
         m_performanceAnalytics = perf;
-        m_derivProfiler = derivProf;
     }
     
-    bool Initialize(CPositionSizer* sizer, CUnifiedRiskManager* risk,
-                    CRiskTierManager* riskTierMgr, CCompoundingTierManager* compoundingTierMgr,
-                    CFamilyStrategyWeightMatrix* familyWeightMatrix,
-                    CSessionWeightManager* sessionWeightMgr,
-                    CSkewStepAnalyzer* skewStepAnalyzer)
+    bool Initialize(CPositionSizer* sizer, CUnifiedRiskManager* risk)
     {
         m_positionSizer = sizer;
         m_riskManager = risk;
-        m_riskTierManager = riskTierMgr;
-        m_compoundingTierManager = compoundingTierMgr;
-        m_familyWeightMatrix = familyWeightMatrix;
-        m_sessionWeightManager = sessionWeightMgr;
-        m_skewStepAnalyzer = skewStepAnalyzer;
         return true;
     }
     
      void Configure(double minRRDefault, double minRRMeanRev,
                     double maxSpreadTpRatio, double aiDDSizingLimit,
                    bool antiMartingale, int maxPosPerSymbol,
-                   int hybridRelaxCycles, double aiStandaloneConf, double aiRelaxedConf)
+                   double aiStandaloneConf)
     {
         m_minRRDefault = minRRDefault;
         m_minRRMeanReversion = minRRMeanRev;
@@ -376,9 +245,7 @@ public:
         m_aiDrawdownSizingLimit = aiDDSizingLimit;
         m_antiMartingaleEnabled = antiMartingale;
         m_maxPositionsPerSymbol = maxPosPerSymbol;
-        m_hybridGateRelaxAfterCycles = hybridRelaxCycles;
         m_aiStandaloneMinConfidence = aiStandaloneConf;
-        m_aiStandaloneRelaxedConfidence = aiRelaxedConf;
     }
 
     // Stop-geometry arm selector. Called once at init; 0/0 keeps the resolver on its shipped path.
@@ -448,7 +315,7 @@ public:
     // [HYBRID-GATE-RELAXED] and [AUTHORITY-REJECT] naming the same number.
     double EffectiveStandaloneConfidenceFloor(const string symbol)
     {
-        return GetHybridGateRelaxed(symbol) ? m_aiStandaloneRelaxedConfidence : m_aiStandaloneMinConfidence;
+        return m_aiStandaloneMinConfidence;
     }
     
         // `useStrategyStops` is a parameter rather than a read of `::InpUseStrategyStops`: an input only
@@ -488,43 +355,8 @@ public:
         candidate.hasAIContributor = ContributorsIncludeAI(contributorsList);
         candidate.hasONNXContributor = ContributorsIncludeONNX(contributorsList);
         candidate.hasNeuralNetContributor = ContributorsIncludeNeuralNet(contributorsList);
-        candidate.hasIndicatorContributor = ContributorsIncludeIndicator(contributorsList);
-        candidate.indicatorContributorCount = CountIndicatorContributors(contributorsList);
-        
-                        int cyclesSinceIndicator = GetCyclesSinceIndicatorSignal(symbol);
-                        bool hybridGateRelaxed = GetHybridGateRelaxed(symbol);
-
-                        if(candidate.hasIndicatorContributor)
-                                                {
-                                                    if(hybridGateRelaxed)
-                                                    {
-                                                        if(corrId != "")
-                                                        {
-                                                            CJsonLogger::LogInfo("CANDIDATE_BUILDER", "Hybrid gate restored - indicator signal detected", "HYBRID_GATE_RESTORED", symbol, corrId, 
-                                                                "{\"threshold\":" + DoubleToString(m_aiStandaloneMinConfidence, 3) + "}");
-                                                        }
-                                                        PrintFormat("[HYBRID-GATE-RESTORED] %s | Indicator signal detected, AI threshold restored to %.3f",
-                                                                    symbol, m_aiStandaloneMinConfidence);
-                                                    }
-                                                    SetCyclesSinceIndicatorSignal(symbol, 0);
-                                                    SetHybridGateRelaxed(symbol, false);
-                                                }
-                                                else if(cyclesSinceIndicator > m_hybridGateRelaxAfterCycles && !hybridGateRelaxed)
-                                                {
-                                                    SetHybridGateRelaxed(symbol, true);
-                                                    if(corrId != "")
-                                                    {
-                                                        CJsonLogger::LogInfo("CANDIDATE_BUILDER", "Hybrid gate relaxed - no indicator signals", "HYBRID_GATE_RELAXED", symbol, corrId, 
-                                                            "{\"cycles\":" + IntegerToString(cyclesSinceIndicator) + ",\"threshold_from\":" + DoubleToString(m_aiStandaloneMinConfidence, 3) + ",\"threshold_to\":" + DoubleToString(m_aiStandaloneRelaxedConfidence, 3) + "}");
-                                                    }
-                                                    PrintFormat("[HYBRID-GATE-RELAXED] %s | No indicator signals for %d cycles, AI threshold %.3f -> %.3f",
-                                                                symbol, cyclesSinceIndicator, m_aiStandaloneMinConfidence, m_aiStandaloneRelaxedConfidence);
-                                                }
-        
-                if(!candidate.hasIndicatorContributor)
-                {
-                    IncrementCyclesSinceIndicatorSignal(symbol);
-                }
+        candidate.hasIndicatorContributor = false;
+        candidate.indicatorContributorCount = 0;
 
         // Mode admission (INDICATOR_ONLY / AI_ONLY vetoes) is CLiveAuthorityResolver's, run by
         // EAOrchestrator after BuildCandidate returns.

@@ -83,31 +83,6 @@ private:
         }
     }
 
-    bool BuildFeaturesFailed(const string symbol, const ENUM_TIMEFRAMES tf, double &inputSeq[])
-    {
-        bool success = CAIFeatureVectorBuilder::BuildTransformerInput(symbol, tf, inputSeq, TRANSFORMER_D_MODEL_DEFAULT, 8);
-        if(!success)
-        {
-            m_noneVotes++;
-            m_lastDecisionReasonTag = "TRANSFORMER_FEATURES_UNAVAILABLE";
-            // Don't cache failed feature builds - allow retry on next tick
-            m_hasCachedSignal = false;
-            LogVoteHeartbeat();
-        }
-        return !success;
-    }
-
-    bool InferenceFailed()
-    {
-        m_noneVotes++;
-        m_lastDecisionReasonTag = "TRANSFORMER_INFERENCE_FAILED";
-        // Don't cache failed inference - allow retry on next tick
-        m_hasCachedSignal = false;
-        LogVoteHeartbeat();
-        return true;
-    }
-
-
     datetime GetCurrentBarTime() const
     {
         if(m_symbol == "")
@@ -174,17 +149,6 @@ public:
         m_directionWindowCount = 0;
         m_lastCalibrationWarningTime = 0;
         ArrayInitialize(m_directionWindow, 0);
-    }
-
-    void SetSharedTransformer(CTransformerBrain* transformer)
-    {
-        // Only delete if we own the current transformer
-        if(m_ownsTransformer && m_transformer != NULL)
-        {
-            delete m_transformer;
-        }
-        m_transformer = transformer;
-        m_ownsTransformer = false;  // Now using shared transformer
     }
 
     virtual ~CTransformerAIStrategyAdapter()

@@ -25,9 +25,6 @@ interface ITransformerEncoder
     bool GetPredictions(const double &inputSequence[], const int seqLen, double &outputs[]);
     bool SaveHeadState(const string &path);
     bool LoadHeadState(const string &path);
-    int GetDModel() const;
-    int GetNumHeads() const;
-    int GetNumLayers() const;
 };
 
 class CTransformerBrainAsEncoder : public ITransformerEncoder
@@ -42,9 +39,6 @@ public:
     }
     bool SaveHeadState(const string &path) { return m_transformer.SaveHeadState(path); }
     bool LoadHeadState(const string &path) { return m_transformer.LoadHeadState(path); }
-    int GetDModel() const { return m_transformer.GetDModel(); }
-    int GetNumHeads() const { return m_transformer.GetNumHeads(); }
-    int GetNumLayers() const { return m_transformer.GetNumLayers(); }
 };
 
 // Symbol Adaptation Head - Lightweight symbol-specific processing
@@ -169,13 +163,6 @@ public:
         {
             outputFeatures[i] = inputFeatures[i];
         }
-    }
-
-    int GetUpdateCount() const { return m_updateCount; }
-    void GetEmbedding(double &embedding[]) const
-    {
-        ArrayResize(embedding, 32);
-        ArrayCopy(embedding, m_embedding);
     }
 };
 
@@ -343,7 +330,6 @@ public:
     }
 
     string GetSymbol() const { return m_symbol; }
-    ENUM_SYMBOL_CLASS GetSymbolClass() const { return m_symbolClass; }
     double GetAveragePerformance() const
     {
         if(m_performanceCount == 0) return 0.5;
@@ -486,16 +472,6 @@ public:
         m_symbolAdaptationHeads.Clear();
         m_registeredSymbols.Clear();
     }
-
-    void SetEncoder(ITransformerEncoder* encoder, const bool takeOwnership = false)
-    {
-        if(m_ownsEncoder && m_encoder != NULL)
-            delete m_encoder;
-        m_encoder = encoder;
-        m_ownsEncoder = takeOwnership;
-    }
-
-    ITransformerEncoder* GetEncoder() const { return m_encoder; }
 
     bool Initialize()
     {
@@ -664,46 +640,15 @@ public:
         return true;
     }
 
-    double GetSymbolPerformance(const string& symbol)
-    {
-        int headIndex = FindSymbolHeadIndex(symbol);
-        if(headIndex < 0) return 0.5;
-
-        CSymbolAdaptationHead* head = m_symbolAdaptationHeads.At(headIndex);
-        if(head == NULL) return 0.5;
-
-        return head.GetAveragePerformance();
-    }
-
     int GetRegisteredSymbolCount() const
     {
         return m_symbolAdaptationHeads.Total();
-    }
-
-    string GetRegisteredSymbol(int index) const
-    {
-        if(index < 0 || index >= m_registeredSymbols.Total()) return "";
-        return m_registeredSymbols.At(index);
     }
 
     bool IsWarmedUp(int minSteps = 100) const
     {
         if(m_universalEncoder == NULL) return false;
         return m_universalEncoder.IsWarmedUp(minSteps);
-    }
-
-    int GetUniversalEncoderTrainingSteps() const
-    {
-        if(m_universalEncoder == NULL) return 0;
-        return m_universalEncoder.GetTrainingSteps();
-    }
-
-    void GetServiceStatus(string& status)
-    {
-        status = "[UNIVERSAL-TRANSFORMER] ";
-        status += "Symbols: " + IntegerToString(GetRegisteredSymbolCount()) + " | ";
-        status += "Cache: " + IntegerToString(m_cacheSize) + "/20 | ";
-        status += m_universalEncoder != NULL ? "Encoder: READY" : "Encoder: ERROR";
     }
 };
 

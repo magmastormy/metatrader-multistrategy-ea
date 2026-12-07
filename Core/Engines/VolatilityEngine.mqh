@@ -111,8 +111,6 @@ public:
     ENUM_VOLATILITY_STATE GetVolatilityState() const { return m_metrics.state; }
     double GetATR() const { return m_metrics.atr; }
     double GetATRPercent() const { return m_metrics.atrPercent; }
-    bool IsVolatilityHigh() const { return m_metrics.state >= VOLATILITY_HIGH; }
-    bool IsVolatilityExpanding() const { return m_metrics.isExpanding; }
 
     bool ShouldTradeInCurrentVolatility(double maxVolatility = 3.0);
     double GetVolatilityAdjustedStopLoss(double baseStop);

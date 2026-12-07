@@ -246,8 +246,6 @@ public:
         ArrayInitialize(m_b2, 0.0);
     }
 
-    double GetResidualScale() const { return m_residualScale; }
-
     bool Forward(const double &inputData[], double &output[])
     {
         if(ArraySize(inputData) <= 0 || (ArraySize(inputData) % m_dModel) != 0)
@@ -724,40 +722,6 @@ private:
         return true;
     }
 
-    bool ComputePatternProbabilities(const double &features[], double &probabilities[]) const
-    {
-        if(ArraySize(features) != m_dModel)
-            return false;
-
-        ArrayResize(probabilities, 10);
-        double logits[10];
-        double maxLogit = -DBL_MAX;
-        for(int c = 0; c < 10; c++)
-        {
-            double score = m_patternBiases[c];
-            int rowOffset = c * m_dModel;
-            for(int i = 0; i < m_dModel; i++)
-                score += m_patternWeights[rowOffset + i] * features[i];
-            logits[c] = score;
-            if(score > maxLogit)
-                maxLogit = score;
-        }
-
-        const double temp = MathMax(0.1, m_temperature);
-        double sumExp = 0.0;
-        for(int c = 0; c < 10; c++)
-        {
-            probabilities[c] = MathExp((logits[c] - maxLogit) / temp);
-            sumExp += probabilities[c];
-        }
-        if(sumExp <= 1e-12)
-            return false;
-
-        for(int c = 0; c < 10; c++)
-            probabilities[c] /= sumExp;
-        return true;
-    }
-
     void UpdateClassificationHead(const double &features[], const double &probabilities[], const int targetClass)
     {
         if(ArraySize(features) != m_dModel || ArraySize(probabilities) != 3 || targetClass < 0 || targetClass >= 3)
@@ -800,39 +764,6 @@ private:
             m_gradBufCount++;
     }
 
-    void UpdatePatternHead(const double &features[], const double &probabilities[], const int targetClass)
-    {
-        if(ArraySize(features) != m_dModel || ArraySize(probabilities) != 10 || targetClass < 0 || targetClass >= 10)
-            return;
-
-        m_adamStep++;
-        int classParamCount = ArraySize(m_classificationWeights) + ArraySize(m_classificationBiases);
-        double cachedWeights[];
-        GetWeights(cachedWeights);
-        for(int c = 0; c < 10; c++)
-        {
-            double target = (c == targetClass) ? 1.0 : 0.0;
-            double error = probabilities[c] - target;
-            int rowOffset = c * m_dModel;
-            for(int i = 0; i < m_dModel; i++)
-            {
-                int idx = rowOffset + i;
-                int ewcIdx = classParamCount + idx;
-                double totalGrad = error * features[i];
-                if(m_ewc.IsAnchored())
-                    totalGrad += m_ewc.PenaltyGrad(cachedWeights, ewcIdx);
-                StoreGradSq(ewcIdx, totalGrad * totalGrad);
-                AdamWUpdateRaw(m_patternWeights, m_patternAdamM, m_patternAdamV, idx, totalGrad);
-            }
-            int biasEwcIdx = classParamCount + ArraySize(m_patternWeights) + c;
-            double totalGradBias = error;
-            if(m_ewc.IsAnchored())
-                totalGradBias += m_ewc.PenaltyGrad(cachedWeights, biasEwcIdx);
-            StoreGradSq(biasEwcIdx, totalGradBias * totalGradBias);
-            AdamWUpdateRaw(m_patternBiases, m_patternBiasAdamM, m_patternBiasAdamV, c, totalGradBias);
-        }
-    }
-
 public:
     CTransformerBrain(const int dModel = AI_DEFAULT_DMODEL,
                       const int numHeads = AI_DEFAULT_NUM_HEADS,
@@ -873,9 +804,6 @@ public:
 
     int GetModelDimension() const { return m_dModel; }
     int GetMaxSequenceLength() const { return m_maxSeqLen; }
-    int GetDModel() const { return m_dModel; }
-    int GetNumHeads() const { return m_numHeads; }
-    int GetNumLayers() const { return m_numLayers; }
     bool IsWarmedUp(const int threshold = 100) const { return m_trainingSteps >= threshold; }
     int GetTrainingSteps() const { return m_trainingSteps; }
     double GetTemperature() const { return m_temperature; }
@@ -926,18 +854,6 @@ public:
         return true;
     }
 
-    bool Forward(const double &inputFeatures[], double &output[])
-    {
-        if(m_dModel <= 0 || ArraySize(inputFeatures) <= 0 || (ArraySize(inputFeatures) % m_dModel) != 0)
-            return false;
-        return Forward(inputFeatures, ArraySize(inputFeatures) / m_dModel, output);
-    }
-
-    bool GetEncodedFeatures(const double &inputFeatures[], const int actualSeqLen, double &features[])
-    {
-        return Forward(inputFeatures, actualSeqLen, features);
-    }
-
     bool GetPredictions(const double &inputFeatures[], double &predictions[])
     {
         if(m_dModel <= 0 || ArraySize(inputFeatures) <= 0 || (ArraySize(inputFeatures) % m_dModel) != 0)
@@ -951,28 +867,6 @@ public:
         if(!Forward(inputFeatures, actualSeqLen, encoded))
             return false;
         return ComputeClassProbabilities(encoded, predictions);
-    }
-
-    bool GetPatternPredictions(const double &inputFeatures[], double &patternProbabilities[], int &patternIndex, double &confidence)
-    {
-        double encoded[];
-        if(!Forward(inputFeatures, ArraySize(inputFeatures) / MathMax(1, m_dModel), encoded))
-            return false;
-
-        if(!ComputePatternProbabilities(encoded, patternProbabilities))
-            return false;
-
-        patternIndex = 0;
-        confidence = patternProbabilities[0];
-        for(int i = 1; i < ArraySize(patternProbabilities); i++)
-        {
-            if(patternProbabilities[i] > confidence)
-            {
-                confidence = patternProbabilities[i];
-                patternIndex = i;
-            }
-        }
-        return true;
     }
 
     double CalculateLoss(const double &predictions[], const int targetClass) const
@@ -1015,58 +909,9 @@ public:
         return true;
     }
 
-    bool TrainPatternStep(const double &inputFeatures[], const int targetPatternClass, double &loss)
-    {
-        if(targetPatternClass < 0 || targetPatternClass >= 10)
-            return false;
-
-        double encoded[];
-        if(!Forward(inputFeatures, ArraySize(inputFeatures) / MathMax(1, m_dModel), encoded))
-            return false;
-
-        double probabilities[];
-        if(!ComputePatternProbabilities(encoded, probabilities))
-            return false;
-
-        loss = -MathLog(MathMax(probabilities[targetPatternClass], 1e-12));
-        if(!MathIsValidNumber(loss))
-            return false;
-
-        UpdatePatternHead(encoded, probabilities, targetPatternClass);
-        m_totalLoss += loss;
-        m_trainingSteps++;
-        return true;
-    }
-
     void GetAttentionWeights(double &outWeights[])
     {
         ArrayCopy(outWeights, m_attentionWeights);
-    }
-
-    void ResetTraining()
-    {
-        m_trainingSteps = 0;
-        m_totalLoss = 0.0;
-        m_adamStep = 0;
-        ArrayInitialize(m_classAdamM, 0.0);
-        ArrayInitialize(m_classAdamV, 0.0);
-        ArrayInitialize(m_classBiasAdamM, 0.0);
-        ArrayInitialize(m_classBiasAdamV, 0.0);
-        ArrayInitialize(m_patternAdamM, 0.0);
-        ArrayInitialize(m_patternAdamV, 0.0);
-        ArrayInitialize(m_patternBiasAdamM, 0.0);
-        ArrayInitialize(m_patternBiasAdamV, 0.0);
-    }
-
-    string GetModelInfo()
-    {
-        return StringFormat("TransformerBrain(dModel=%d, heads=%d, layers=%d, seq=%d, steps=%d, avgLoss=%.6f)",
-                            m_dModel,
-                            m_numHeads,
-                            m_numLayers,
-                            m_maxSeqLen,
-                            m_trainingSteps,
-                            (m_trainingSteps > 0) ? (m_totalLoss / (double)m_trainingSteps) : 0.0);
     }
 
     void GetRecentFisherApprox(double &out[])
@@ -1108,11 +953,6 @@ public:
         double weights[];
         GetWeights(weights);
         m_ewc.Anchor(weights, fisherApprox, ArraySize(fisherApprox));
-    }
-
-    bool IsEWCAnchored() const
-    {
-        return m_ewc.IsAnchored();
     }
 
     bool SaveHeadState(const string filePath)

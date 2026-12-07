@@ -102,6 +102,7 @@ SOrchestratorConfig BuildOrchestratorConfig()
     config.maxPositionsTotal = InpMaxPositionsTotal;
     config.maxPositionsPerSymbol = InpMaxPositionsPerSymbol;
     config.maxTradeSendsPerCycle = InpMaxTradeSendsPerCycle;
+    config.maxSymbolLotCap = InpMaxSymbolLotCap;
     
     // Strategy selection
     config.enableMomentum = InpEnableMomentum;
@@ -121,6 +122,7 @@ SOrchestratorConfig BuildOrchestratorConfig()
     config.adxAllowNoTrendTrading = InpAdxTradeOnNoTrend;
     config.useCuratedStrategySet = InpUseCuratedStrategySet;
     config.useSymbolClassProfiles = InpUseSymbolClassProfiles;
+    config.singleStrategy = InpSingleStrategy;
     
     // Batch 114
     config.enableKalmanMR = InpEnableKalmanMR;
@@ -783,19 +785,12 @@ bool ValidateInputs()
         {
             if(!posInfo.SelectByIndex(i)) continue;
 
-            ulong ticket = posInfo.Ticket();
-            if(ticket == 0) continue;
-
             string symbol = posInfo.Symbol();
             if(symbol == "") continue;
 
+            ulong ticket = posInfo.Ticket();
             long magic = posInfo.Magic();
             double volume = posInfo.Volume();
-            ENUM_POSITION_TYPE type = posInfo.PositionType();
-            double priceOpen = posInfo.PriceOpen();
-            double sl = posInfo.StopLoss();
-            double tp = posInfo.TakeProfit();
-            datetime timeOpen = posInfo.Time();
             string comment = posInfo.Comment();
         
             // Batch 152 (T-03): ownership check must be the EA-magic RANGE test.
@@ -922,17 +917,10 @@ bool ValidateInputs()
                         return INIT_FAILED;
                     }
     
-                    // L10-007: Replay async trade requests from persistence (restart recovery)
+                    // Replay async trade requests from persistence (restart recovery)
                     g_orchestrator.GetTradeManager().ReplayAsyncTradeRequests();
-                    if(!g_orchestrator.RestoreAsyncRiskReservations())
-                    {
-                        Print("[CRITICAL] Async ownership recovery incomplete - EA will not start");
-                        delete g_orchestrator;
-                        g_orchestrator = NULL;
-                        return INIT_FAILED;
-                    }
 
-                    // L10-012: Restore engine states from open positions
+                    // Restore engine states from open positions
                     RestoreEngineStates();
     
                     // L2-001: Start timer AFTER orchestrator fully initialized (managers wired)
@@ -1047,6 +1035,5 @@ string GetDeInitReasonText(int reasonCode)
     }
 }
 
-// Helper functions (kept for compatibility)
-int GetMagicNumberPrefix() { return (int)InpMagicNumber; }
+
 

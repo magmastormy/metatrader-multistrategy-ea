@@ -1,6 +1,10 @@
 // EA composition root: owns and wires every trading subsystem (Factory/Builder).
 #property strict
 
+// STATUS: ACTIVE — CEAOrchestrator composition root.
+// Reachable from: all five EA event handlers via CEAOrchestrator methods.
+// See FILE_STATUS.md for full liveness map.
+
 #ifndef CORE_ORCHESTRATION_EA_ORCHESTRATOR_MQH
 #define CORE_ORCHESTRATION_EA_ORCHESTRATOR_MQH
 
@@ -79,10 +83,34 @@
 #include <Trade\AccountInfo.mqh>
 #include <Object.mqh>
 
+// Restored: Round 15 include removals caused compilation errors. These headers provide
+// types used transitively across the EA and must remain included until a compile-verified
+// per-include removal can be performed.
+//
+// 1. Core/Utils/Instruments.mqh — IsSyntheticIndexSymbolName used across engine headers
+// 2. Core/Engines/MarketAnalysis.mqh — CMarketAnalysis type used by subsystem headers
+// 3. Core/Engines/StructureEngine.mqh — CStructureEngine type referenced via registry
+// 4. Core/Engines/LiquidityEngine.mqh — CLiquidityEngine type referenced via registry
+// 5. Core/Engines/VolatilityEngine.mqh — CVolatilityEngine type referenced via registry
+// 6. Core/IndicatorManager.mqh — CIndicatorManager used by drawing/indicator subsystems
+// 7. Core/Utils/StructuredLogger.mqh — CStructuredLogger used by logging subsystems
+#include "../../Core/Utils/Instruments.mqh"
+#include "../../Core/Engines/MarketAnalysis.mqh"
+#include "../../Core/Engines/StructureEngine.mqh"
+#include "../../Core/Engines/LiquidityEngine.mqh"
+#include "../../Core/Engines/VolatilityEngine.mqh"
+#include "../../IndicatorManager.mqh"
+#include "../../Core/Utils/StructuredLogger.mqh"
+
 // Guarded: CMagicRange (Core/Utils/MagicRange.mqh) is the single owner of this arithmetic.
 #ifndef MAGIC_SYMBOL_MULTIPLIER
 #define MAGIC_SYMBOL_MULTIPLIER 100
 #endif
+
+// Deferred per-symbol init: minimum ms gap between starting the next symbol's engine creation.
+// The creation call itself blocks for tens of seconds on CopyClose/iATR, so this gap is a
+// lower bound, not the pacing mechanism — one symbol is created per OnTimer tick.
+#define DEFERRED_INIT_INTERVAL_MS 100
 
 #define STRATEGY_COUNT 32  // Capacity of the flags array, not a row count: slots 0-31 (SI_MAX = 32), 23 used by the catalog today. Reads are bounds-checked and the builder loops catalog rows, so spare slots stay inert.
 
@@ -99,42 +127,9 @@
 #include "OrchestratorProfitGuard.mqh"          // stateful: daily profit target / trading halt
 #include "OrchestratorMathEngineHub.mqh"        // stateful: math engine fleet
 
-class CEAOrchestratorBuilder
-{
-    private:
-    SOrchestratorConfig m_config;
-
-    public:
-    CEAOrchestratorBuilder() {}
-
-    CEAOrchestratorBuilder* WithConfig(const SOrchestratorConfig &config) { m_config = config; return GetPointer(this); }
-
-    CEAOrchestratorBuilder* WithMagicNumber(long v) { m_config.magicNumber = v; return GetPointer(this); }
-    CEAOrchestratorBuilder* WithLotSize(double v) { m_config.lotSize = v; return GetPointer(this); }
-    CEAOrchestratorBuilder* WithRiskSettings(double maxRisk, double maxDaily, double maxPortfolio, double maxDD)
-    { m_config.maxRiskPerTrade = maxRisk; m_config.maxDailyRisk = maxDaily; m_config.maxPortfolioRisk = maxPortfolio; m_config.maxDrawdown = maxDD; return GetPointer(this); }
-    CEAOrchestratorBuilder* WithRiskTier(ENUM_RISK_TIER v) { m_config.riskTier = v; return GetPointer(this); }
-    CEAOrchestratorBuilder* WithSymbols(string v) { m_config.symbolsToTrade = v; return GetPointer(this); }
-    CEAOrchestratorBuilder* WithEAMode(ENUM_EA_MODE v) { m_config.eaMode = v; return GetPointer(this); }
-        CEAOrchestratorBuilder* WithAIMode(bool v) { m_config.enableAIMode = v; return GetPointer(this); }
-        CEAOrchestratorBuilder* WithLogLevel(int v) { m_config.logLevel = v; return GetPointer(this); }
-        CEAOrchestratorBuilder* WithLogVerbosity(int v) { m_config.logVerbosity = v; return GetPointer(this); }
-
-    void* Build();
-
-    SOrchestratorConfig GetConfig() const { return m_config; }
-};
-
-void* CEAOrchestratorBuilder::Build()
-{
-    return new CEAOrchestrator();
-}
-
 class CEAOrchestrator
 {
     private:
-    CSymbolInfo                 m_globalSymbol;
-    CAccountInfo                m_accountInfo;
     CEnhancedErrorHandler       m_errorHandler;
     CUnifiedRiskManager         m_unifiedRiskManager;
     CUnprotectedPositionTracker m_unprotectedTracker;
@@ -156,7 +151,6 @@ class CEAOrchestrator
     bool                        m_aiTopologyLogged;
     CTradeAttributionManager    m_attributionManager;
     CPositionSizer              m_positionSizer;
-    CInstrumentRegistry         m_instrumentRegistry;
     CSyntheticSpikeMonitor      m_spikeMonitor;
         // ONNX session init retry/backoff state machine (Core/AI/ONNXInitManager.mqh).
         CONNXInitManager            m_onnxInit;
@@ -223,9 +217,6 @@ class CEAOrchestrator
 
     ulong    m_scanCycleSequence;
     int      m_cyclesSinceIndicatorSignal;
-    bool     m_hybridGateRelaxed;
-    int      m_consecutiveZeroSignalCycles;
-    int      m_zeroSignalFallbackThreshold;
 
     // Provenance of AI-contributed executed trades, keyed by open position id and fed into
     // CLiveAuthorityResolver::RecordOutcome on full close so PROVEN_AI promotion accumulates
@@ -270,20 +261,21 @@ class CEAOrchestrator
     int    m_dormantConsecutiveCount[];
     datetime m_dormantCooldownUntil[];
     string m_dormantCooldownSymbols[];
-    int m_dormantCooldownThreshold;
-    int m_dormantCooldownMinutes;
 
     // Scalp blacklist tracking per symbol (time-based cooldown)
     int    m_scalpBlacklistFailCount[];
     bool   m_scalpBlacklisted[];
     datetime m_scalpBlacklistUntil[];
     string m_scalpBlacklistSymbols[];
-    int m_scalpBlacklistThreshold;
-    int m_scalpBlacklistCooldownMinutes;
-    int m_scalpBlacklistCooldownMinutesStd;
 
-    int m_callCount;
     int m_managerCount;
+
+    // Deferred per-symbol initialization: math engines + drawing managers are created
+    // in OnTimer (one symbol per tick) instead of blocking OnInit. This keeps the EA
+    // responsive at startup; engines/drawing are non-critical for the first ticks.
+    bool   m_deferredInitEnabled;
+    int    m_deferredInitNextSymbol;   // next symbol index to initialize (0..m_managerCount-1)
+    uint   m_deferredInitLastTime;     // last deferred init time (GetTickCount64 ms)
 
     SOrchestratorConfig m_config;
 
@@ -294,10 +286,8 @@ class CEAOrchestrator
         m_pythonBridge(NULL),
         m_lastTradeTime(0), m_scanCycleSequence(0), m_cyclesSinceIndicatorSignal(0),
     m_execProvCount(0),
-        m_hybridGateRelaxed(false), m_callCount(0),
         m_currentRegime(MARKET_REGIME_UNKNOWN),
         m_totalActivePositions(0),
-        m_zeroSignalFallbackThreshold(20),
         m_lastCvarLogTime(0), m_shuttingDown(false), m_bridgesReady(false), m_lastPush(0),
         m_spikeFeedReady(false), m_spikeFeedSymbolCount(0), m_spikeFeedLastPollMs(0),
         m_spikeBrokerUtcOffsetSec(0),
@@ -308,7 +298,8 @@ class CEAOrchestrator
         m_lastStatePersistTime(0),
         m_aiBrainReady(false), m_aiEngineReady(false), m_aiFeedbackReady(false),
         m_aiTopologyLogged(false),
-        m_adxModifier(NULL), m_liveCfgBreakerResetSeen(false)
+        m_adxModifier(NULL), m_liveCfgBreakerResetSeen(false),
+        m_deferredInitEnabled(false), m_deferredInitNextSymbol(0), m_deferredInitLastTime(0)
         // m_onnxInit initialises itself (disabled=false, retryCount=0, lastAttempt=0).
         {
             ArrayResize(m_enterpriseManagers, 0);
@@ -557,7 +548,6 @@ void CleanupOnInitFailure()
     }
 }
 
-void InitializeStrategyConfigs() { CStrategyConfigBuilder::Initialize(m_config); }
 
 bool InitializePythonBridge()
 {
@@ -634,7 +624,7 @@ else
     PrintFormat("[JSON-LOGGER] Initialized: %s (verbosity=%s)", jsonLogFile, EnumToString(jsonVerbosity));
 }
 
-InitializeStrategyConfigs();
+CStrategyConfigBuilder::Initialize(m_config);
 
 // The universe filter uses symbolMaxSpreadPoints, the config knob for this. The 15000-point
 // maxEntrySpreadPoints stays where it belongs - a catastrophic-quote backstop at send time.
@@ -864,7 +854,7 @@ bool InitializeSubsystems()
     m_tradeManager.SetDynamicSlippageConfig(m_config.enableDynamicSlippage, m_config.dynamicSlippageAtrPercent,
     (uint)m_config.dynamicSlippageMinPoints, (uint)m_config.dynamicSlippageMaxMultiplier,
     m_config.dynamicSlippageAtrPeriod);
-    if(!m_tradeManager.Initialize(m_config.magicNumber, "MultiStrategyAutonomousEA"))
+    if(!m_tradeManager.Initialize(m_config.magicNumber))
     {
         Print("[CRITICAL] Failed to initialize TradeManager");
         return false;
@@ -887,6 +877,7 @@ bool InitializeSubsystems()
     unifiedRiskConfig.maxPositionsSameBase    = m_config.maxPositionsSameBase;
     unifiedRiskConfig.maxPositionsTotal       = m_config.maxPositionsTotal;
     unifiedRiskConfig.maxPositionsPerSymbol   = m_config.maxPositionsPerSymbol;
+    unifiedRiskConfig.maxFamilyPositions      = m_config.maxFamilyPositions;
     unifiedRiskConfig.drawdownWarningPercent  = m_config.maxDrawdown * 0.7;
     unifiedRiskConfig.drawdownCriticalPercent = m_config.maxDrawdown;
     unifiedRiskConfig.adaptationMinTrades     = 10;
@@ -1530,7 +1521,7 @@ void WireAndValidateDependencies()
 
     // CandidateBuilder: none of these deps are set by its Initialize(), so they must be wired here.
     m_candidateBuilder.SetDependencies(riskManager, positionSizer, tradeManager,
-                                       perfAnalytics, derivProfiler);
+                                       perfAnalytics);
 
     // TradeExecutor: same rule - its Initialize() sets none of these deps.
     m_tradeExecutor.SetDependencies(tradeManager, riskManager, attributionMgr,
@@ -1605,9 +1596,7 @@ bool InitializeComponents()
                                     m_config.dormancyCooldownMinutes);
     Print("[INIT] SignalGenerator initialized");
 
-    if(!m_candidateBuilder.Initialize(&m_positionSizer, &m_unifiedRiskManager, &m_riskTierManager,
-    &m_compoundingTierManager, &m_familyWeightMatrix,
-    &m_sessionWeightManager, &m_skewStepAnalyzer))
+    if(!m_candidateBuilder.Initialize(&m_positionSizer, &m_unifiedRiskManager))
     {
         Print("[CRITICAL] CandidateBuilder initialization FAILED");
         return false;
@@ -1628,8 +1617,7 @@ bool InitializeComponents()
     m_candidateBuilder.Configure(2.0, 1.5,
                                  0.15, m_config.aiDrawdownSizingLimit,
                                  true, safeModeMaxPositionsPerSymbol,
-                                 m_config.hybridGateRelaxAfterCycles, m_config.aiStandaloneMinConfidence,
-                                 m_config.aiStandaloneRelaxedConfidence);
+                                 m_config.aiStandaloneMinConfidence);
     m_candidateBuilder.ConfigureStopGeometry(m_config.stopAtrTimeframe,
                                              m_config.swingSnapAtrMin, m_config.swingSnapAtrMax,
                                              m_config.swingSnapBufferPips, m_config.swingSnapLookbackBars);
@@ -1676,8 +1664,9 @@ bool InitializeComponents()
     }
 }
 
-// The hub NULL-checks the math registry internally.
-m_mathEngineHub.RegisterMathEngines(m_registryAggregator.GetMathRegistry());
+// Math engines are registered with the math registry once deferred per-symbol
+// creation completes in OnTimer: registering here would store NULL pointers
+// because engines are created per symbol, after OnInit returns.
 
 if(m_config.enableAIMode && (m_config.enableNeuralNetwork || m_config.enableTransformer ||
 m_config.enableEnsemble || m_config.enableOnnxAI))
@@ -1686,10 +1675,8 @@ m_config.enableEnsemble || m_config.enableOnnxAI))
     // manages them internally via GetOrCreateNeuralNet.
 }
 
-CDrawingManagerRegistry* drawReg = m_registryAggregator.GetDrawingRegistry();
-if(drawReg != NULL)
-drawReg.RegisterAll(m_drawingManagers, m_drawingManagerSymbols,
-ArraySize(m_drawingManagers));
+// Drawing managers are registered with the drawing registry once deferred per-symbol
+// creation completes in OnTimer: the array is still empty here.
 
 // Do NOT call CStrategyRegistry::Initialize()/Reset() here: it wipes the descriptors populated
 // by BuildStrategyRegistry(), orphans every manager's view and leaves all strategies disabled.
@@ -1697,17 +1684,13 @@ ArraySize(m_drawingManagers));
 return true;
 }
 
-// Engine-injection states for the one-line-per-symbol [WIRE-STATUS] report below.
-static string WireStateName(const int st)
-{
-    if(st == 0) return "wired";
-    if(st == 1) return "NO-ENGINE";
-    if(st == 2) return "not-registered";
-    return "CAST-FAILED";
-}
-
 bool InitializeEnterpriseManagers()
 {
+    // Deferred init runs from symbol 0 on every (re)initialization.
+    m_deferredInitEnabled = false;
+    m_deferredInitNextSymbol = 0;
+    m_deferredInitLastTime = 0;
+
     if(m_managerCount <= 0)
     {
         Print("[ERROR] No symbols to initialize enterprise managers for");
@@ -1805,101 +1788,6 @@ for(int mi = 0; mi < ArraySize(m_enterpriseManagers); mi++)
             m_enterpriseManagers[mi].SetFamilyWeightMatrix(&m_familyWeightMatrix);
         }
 
-        {
-            string sym = m_enterpriseManagerSymbols[mi];
-            int mathIdx = m_mathEngineHub.FindSymbolIndex(sym);
-            if(mathIdx >= 0)
-            {
-                CHurstEngine* hurst = m_mathEngineHub.GetHurstEngine(mathIdx);
-                COrnsteinUhlenbeckEngine* ou = m_mathEngineHub.GetOUEngine(mathIdx);
-                CVPINFilter* vpin = m_mathEngineHub.GetVPINFilter(mathIdx);
-                COrderFlowImbalanceEngine* ofi = m_mathEngineHub.GetOFIEngine(mathIdx);
-
-                // Wire EnterpriseStrategyManager-level engines (consensus gating)
-                m_enterpriseManagers[mi].SetVPINFilter(vpin);
-                // The toxicity shrink reads the hub's filter by symbol: this is the only way a VPIN
-                // measurement reaches a lot, because a filter the modifier created itself never gets fed.
-                m_positionSizer.RegisterVPINFilter(sym, vpin);
-                m_enterpriseManagers[mi].SetOFIEngine(ofi);
-
-                int trendWire = 2;
-                IStrategy* trendStrat = m_enterpriseManagers[mi].GetStrategyByName("Trend");
-                if(trendStrat != NULL)
-                {
-                    CStrategyTrend* trendPtr = dynamic_cast<CStrategyTrend*>(trendStrat);
-                    if(trendPtr == NULL)
-                        trendWire = 3;
-                    else
-                    {
-                        trendPtr.SetHurstEngine(hurst);
-                        trendPtr.SetVPINFilter(vpin);
-                        trendWire = (hurst != NULL) ? 0 : 1;
-                    }
-                }
-
-                int srWire = 2;
-                IStrategy* srStrat = m_enterpriseManagers[mi].GetStrategyByName("Support/Resistance");
-                if(srStrat != NULL)
-                {
-                    CStrategySupportResistance* srPtr = dynamic_cast<CStrategySupportResistance*>(srStrat);
-                    if(srPtr == NULL)
-                        srWire = 3;
-                    else
-                    {
-                        srPtr.SetHurstEngine(hurst);
-                        srPtr.SetVPINFilter(vpin);
-                        srWire = (hurst != NULL) ? 0 : 1;
-                    }
-                }
-
-                // Mean Reversion: Hurst engine (regime lockout)
-                int mrWire = 2;
-                IStrategy* mrStrat = m_enterpriseManagers[mi].GetStrategyByName("Mean Reversion");
-                if(mrStrat != NULL)
-                {
-                    CMeanReversionStrategy* mrPtr = dynamic_cast<CMeanReversionStrategy*>(mrStrat);
-                    if(mrPtr == NULL)
-                        mrWire = 3;
-                    else
-                    {
-                        mrPtr.SetHurstEngine(hurst);
-                        mrWire = (hurst != NULL) ? 0 : 1;
-                    }
-                }
-
-                // Statistical Arbitrage: OU engine (half-life filter)
-                int saWire = 2;
-                IStrategy* saStrat = m_enterpriseManagers[mi].GetStrategyByName("Statistical Arbitrage");
-                if(saStrat != NULL)
-                {
-                    CStatisticalArbitrageStrategy* saPtr = dynamic_cast<CStatisticalArbitrageStrategy*>(saStrat);
-                    if(saPtr == NULL)
-                        saWire = 3;
-                    else
-                    {
-                        saPtr.SetOUEngine(ou);
-                        // The catalog registration path never injects the bridge, so without this
-                        // the gate stayed NULL and every signal failed as STATARB_PYTHON_BRIDGE_UNAVAILABLE.
-                        CPythonBridge* saBridge = ((g_pythonBridge != NULL && g_pythonBridge.IsConnected())
-                                                   ? g_pythonBridge : m_pythonBridge);
-                        if(saBridge != NULL)
-                            saPtr.SetPythonBridge(saBridge);
-                        saWire = (ou != NULL) ? 0 : 1;
-                    }
-                }
-
-                // InpLogLevel defaults to 1, so the four logLevel>=3 [WIRE] lines this replaces had
-                // never printed in a live session; a strategy losing its regime lockout was invisible.
-                PrintFormat("[WIRE-STATUS] %s | Trend=%s S/R=%s MeanRev=%s StatArb=%s | hurst=%s ou=%s vpin=%s ofi=%s",
-                            sym, WireStateName(trendWire), WireStateName(srWire), WireStateName(mrWire),
-                            WireStateName(saWire),
-                            hurst != NULL ? "on" : "OFF", ou != NULL ? "on" : "OFF",
-                            vpin  != NULL ? "on" : "OFF", ofi != NULL ? "on" : "OFF");
-
-                if(trendWire == 3 || srWire == 3 || mrWire == 3 || saWire == 3)
-                    PrintFormat("[WIRE-CAST-FAIL] %s | a registered strategy is not the class its catalog row names, so its engine was not injected", sym);
-            }
-        }
     }
 }
 // Which sizing modifiers can actually change a lot, stated at init: VPIN needs the filters registered
@@ -2149,48 +2037,20 @@ bool InitializeEnterpriseManagerForSymbol(const string symbol, bool& strategyFla
     m_enterpriseManagers[assignIndex] = manager;
     // m_enterpriseManagerSymbols[assignIndex] is already populated by the Initialize() pre-fill.
 
-    // The hub creates the per-symbol engines and advances its own engine cursor.
-    m_mathEngineHub.CreateEnginesForSymbol(m_config, symbol);
+    // Math engines + drawing manager are deferred to OnTimer (one symbol per tick)
+    // so OnInit is not blocked by per-symbol CopyClose/iATR server calls.
+    m_deferredInitEnabled = true;
 
-    if(m_config.enableVisualAnalysis)
-    {
-        CChartDrawingManager* draw = new CChartDrawingManager();
-        if(draw != NULL)
-        {
-            if(draw.Initialize(symbol, (ENUM_TIMEFRAMES)Period(), "VIS_"))
-            {
-                SDrawingConfig drawConfig;
-                drawConfig.enableDrawing = true;
-                drawConfig.maxObjectAge = m_config.maxVisualObjects;
-                draw.SetConfiguration(drawConfig);
-                draw.SetMaxObjects(MathMin(450, m_config.maxVisualObjects));
-
-                int dSize = ArraySize(m_drawingManagers);
-                ArrayResize(m_drawingManagers, dSize + 1);
-                ArrayResize(m_drawingManagerSymbols, dSize + 1);
-                m_drawingManagers[dSize] = draw;
-                m_drawingManagerSymbols[dSize] = symbol;
-
-                manager.SetDrawingManager(draw);
-                Print("[VISUAL] Drawing manager initialized for ", symbol);
-            }
-        else
-        {
-            delete draw;
-        }
-    }
-}
-
-// The two rows that can name a timeframe are the only ones that ever differ from the chart's;
-// PERIOD_CURRENT in a row means that strategy inherits the base timeframe.
-string momTf  = (m_config.strategyTimeframes[0] == PERIOD_CURRENT ? "inherit" : EnumToString(m_config.strategyTimeframes[0]));
-string candTf = (m_config.strategyTimeframes[4] == PERIOD_CURRENT ? "inherit" : EnumToString(m_config.strategyTimeframes[4]));
-// The registry is populated before manager construction. AutoRegisterStrategies can therefore
-// enforce eligibility immediately; SyncEnabledWithRegistry reports the reconciled live state.
-PrintFormat("[ENTERPRISE] Manager initialized for %s | registered=%d | profile=%s | baseTF=chart(%s) | tfOverride Momentum=%s Candlestick=%s",
-            symbol, manager.GetStrategyCount(), symbolProfile,
-            EnumToString((ENUM_TIMEFRAMES)Period()), momTf, candTf);
-return true;
+    // The two rows that can name a timeframe are the only ones that ever differ from the chart's;
+    // PERIOD_CURRENT in a row means that strategy inherits the base timeframe.
+    string momTf  = (m_config.strategyTimeframes[0] == PERIOD_CURRENT ? "inherit" : EnumToString(m_config.strategyTimeframes[0]));
+    string candTf = (m_config.strategyTimeframes[4] == PERIOD_CURRENT ? "inherit" : EnumToString(m_config.strategyTimeframes[4]));
+    // The registry is populated before manager construction. AutoRegisterStrategies can therefore
+    // enforce eligibility immediately; SyncEnabledWithRegistry reports the reconciled live state.
+    PrintFormat("[ENTERPRISE] Manager initialized for %s | registered=%d | profile=%s | baseTF=chart(%s) | tfOverride Momentum=%s Candlestick=%s",
+                symbol, manager.GetStrategyCount(), symbolProfile,
+                EnumToString((ENUM_TIMEFRAMES)Period()), momTf, candTf);
+    return true;
 }
 
 // Forwarders to strategy flag and symbol classification helpers.
@@ -2282,11 +2142,6 @@ bool UseSyntheticLeanRosterProfile(const string& symbol, const bool& strategyFla
 bool IsSyntheticIndexSymbolName(const string& symbol)
 {
     return COrchestratorSymbolClassifier::IsSyntheticIndexSymbolName(symbol);
-}
-
-bool IsForexSymbol(const string& symbol)
-{
-    return COrchestratorSymbolClassifier::IsForexSymbol(symbol);
 }
 
 double ResolveAIRuntimeVoteThreshold(ENUM_EA_MODE effectiveMode)
@@ -2751,8 +2606,6 @@ void ReleaseEnterpriseManagers()
 
 void OnTick()
 {
-    m_callCount++;
-
     // Emergency close request from the circuit breaker
     if(m_unifiedRiskManager.IsEmergencyCloseRequested())
     {
@@ -2975,11 +2828,190 @@ void PublishDashboardSnapshot()
     m_dashboardBridge.SetRuntimeData(executionMode, strategiesJson, consensusJson, scalpJson);
 }
 
+// Engine-injection states for the one-line-per-symbol [WIRE-STATUS] report below.
+static string WireStateName(const int st)
+{
+    if(st == 0) return "wired";
+    if(st == 1) return "NO-ENGINE";
+    if(st == 2) return "not-registered";
+    return "CAST-FAILED";
+}
+
 void OnTimer()
 {
     // Early exit during shutdown: released resources must not be touched.
     if(m_shuttingDown)
     return;
+
+    // Deferred per-symbol initialization: math engines + drawing managers are created
+    // one symbol per timer tick so OnInit returns immediately instead of blocking for
+    // tens of seconds per symbol on blocking CopyClose/iATR history requests. Engine
+    // injection into each symbol's strategies happens here, once that symbol's engines
+    // exist (moved out of InitializeEnterpriseManagers() for this reason).
+    if(m_deferredInitEnabled)
+    {
+        uint nowMs = EAClockMs();
+        if(m_deferredInitLastTime == 0 || nowMs - m_deferredInitLastTime >= DEFERRED_INIT_INTERVAL_MS)
+        {
+            // Symbols skipped in InitializeEnterpriseManagers() (no eligible strategies)
+            // keep a NULL manager: nothing to create or wire for them.
+            while(m_deferredInitNextSymbol < m_managerCount &&
+                  m_enterpriseManagers[m_deferredInitNextSymbol] == NULL)
+                m_deferredInitNextSymbol++;
+
+            if(m_deferredInitNextSymbol < m_managerCount)
+            {
+                int    symIdx   = m_deferredInitNextSymbol;
+                string sym      = m_enterpriseManagerSymbols[symIdx];
+
+                if(sym != "")
+                {
+                    // Blocking per-symbol engine creation (history loads): one symbol per tick.
+                    m_mathEngineHub.CreateEnginesForSymbol(m_config, sym);
+
+                    if(m_config.enableVisualAnalysis)
+                    {
+                        CChartDrawingManager* draw = new CChartDrawingManager();
+                        if(draw != NULL)
+                        {
+                            if(draw.Initialize(sym, (ENUM_TIMEFRAMES)Period(), "VIS_"))
+                            {
+                                SDrawingConfig drawConfig;
+                                drawConfig.enableDrawing = true;
+                                drawConfig.maxObjectAge = m_config.maxVisualObjects;
+                                draw.SetConfiguration(drawConfig);
+                                draw.SetMaxObjects(MathMin(450, m_config.maxVisualObjects));
+
+                                int dSize = ArraySize(m_drawingManagers);
+                                ArrayResize(m_drawingManagers, dSize + 1);
+                                ArrayResize(m_drawingManagerSymbols, dSize + 1);
+                                m_drawingManagers[dSize] = draw;
+                                m_drawingManagerSymbols[dSize] = sym;
+
+                                CEnterpriseStrategyManager* manager = m_enterpriseManagers[symIdx];
+                                if(manager != NULL)
+                                    manager.SetDrawingManager(draw);
+                                Print("[VISUAL] Drawing manager initialized for ", sym);
+                            }
+                            else
+                                delete draw;
+                        }
+                    }
+
+                    // Inject this symbol's engines into its strategies. The engines only exist now
+                    // that CreateEnginesForSymbol ran for this symbol, so this wiring belongs here.
+                    int mathIdx = m_mathEngineHub.FindSymbolIndex(sym);
+                    if(mathIdx >= 0)
+                    {
+                        CHurstEngine* hurst = m_mathEngineHub.GetHurstEngine(mathIdx);
+                        COrnsteinUhlenbeckEngine* ou = m_mathEngineHub.GetOUEngine(mathIdx);
+                        CVPINFilter* vpin = m_mathEngineHub.GetVPINFilter(mathIdx);
+                        COrderFlowImbalanceEngine* ofi = m_mathEngineHub.GetOFIEngine(mathIdx);
+
+                        // Wire EnterpriseStrategyManager-level engines (consensus gating)
+                        m_enterpriseManagers[symIdx].SetVPINFilter(vpin);
+                        // The toxicity shrink reads the hub's filter by symbol: this is the only way a VPIN
+                        // measurement reaches a lot, because a filter the modifier created itself never gets fed.
+                        m_positionSizer.RegisterVPINFilter(sym, vpin);
+                        m_enterpriseManagers[symIdx].SetOFIEngine(ofi);
+
+                        int trendWire = 2;
+                        IStrategy* trendStrat = m_enterpriseManagers[symIdx].GetStrategyByName("Trend");
+                        if(trendStrat != NULL)
+                        {
+                            CStrategyTrend* trendPtr = dynamic_cast<CStrategyTrend*>(trendStrat);
+                            if(trendPtr == NULL)
+                                trendWire = 3;
+                            else
+                            {
+                                trendPtr.SetHurstEngine(hurst);
+                                trendPtr.SetVPINFilter(vpin);
+                                trendWire = (hurst != NULL) ? 0 : 1;
+                            }
+                        }
+
+                        int srWire = 2;
+                        IStrategy* srStrat = m_enterpriseManagers[symIdx].GetStrategyByName("Support/Resistance");
+                        if(srStrat != NULL)
+                        {
+                            CStrategySupportResistance* srPtr = dynamic_cast<CStrategySupportResistance*>(srStrat);
+                            if(srPtr == NULL)
+                                srWire = 3;
+                            else
+                            {
+                                srPtr.SetHurstEngine(hurst);
+                                srPtr.SetVPINFilter(vpin);
+                                srWire = (hurst != NULL) ? 0 : 1;
+                            }
+                        }
+
+                        // Mean Reversion: Hurst engine (regime lockout)
+                        int mrWire = 2;
+                        IStrategy* mrStrat = m_enterpriseManagers[symIdx].GetStrategyByName("Mean Reversion");
+                        if(mrStrat != NULL)
+                        {
+                            CMeanReversionStrategy* mrPtr = dynamic_cast<CMeanReversionStrategy*>(mrStrat);
+                            if(mrPtr == NULL)
+                                mrWire = 3;
+                            else
+                            {
+                                mrPtr.SetHurstEngine(hurst);
+                                mrWire = (hurst != NULL) ? 0 : 1;
+                            }
+                        }
+
+                        // Statistical Arbitrage: OU engine (half-life filter)
+                        int saWire = 2;
+                        IStrategy* saStrat = m_enterpriseManagers[symIdx].GetStrategyByName("Statistical Arbitrage");
+                        if(saStrat != NULL)
+                        {
+                            CStatisticalArbitrageStrategy* saPtr = dynamic_cast<CStatisticalArbitrageStrategy*>(saStrat);
+                            if(saPtr == NULL)
+                                saWire = 3;
+                            else
+                            {
+                                saPtr.SetOUEngine(ou);
+                                // The catalog registration path never injects the bridge, so without this
+                                // the gate stayed NULL and every signal failed as STATARB_PYTHON_BRIDGE_UNAVAILABLE.
+                                CPythonBridge* saBridge = ((g_pythonBridge != NULL && g_pythonBridge.IsConnected())
+                                                           ? g_pythonBridge : m_pythonBridge);
+                                if(saBridge != NULL)
+                                    saPtr.SetPythonBridge(saBridge);
+                                saWire = (ou != NULL) ? 0 : 1;
+                            }
+                        }
+
+                        PrintFormat("[WIRE-STATUS] %s | Trend=%s S/R=%s MeanRev=%s StatArb=%s | hurst=%s ou=%s vpin=%s ofi=%s",
+                                    sym, WireStateName(trendWire), WireStateName(srWire), WireStateName(mrWire),
+                                    WireStateName(saWire),
+                                    hurst != NULL ? "on" : "OFF", ou != NULL ? "on" : "OFF",
+                                    vpin  != NULL ? "on" : "OFF", ofi != NULL ? "on" : "OFF");
+
+                        if(trendWire == 3 || srWire == 3 || mrWire == 3 || saWire == 3)
+                            PrintFormat("[WIRE-CAST-FAIL] %s | a registered strategy is not the class its catalog row names, so its engine was not injected", sym);
+                    }
+                }
+
+                m_deferredInitNextSymbol++;
+                m_deferredInitLastTime = nowMs;
+            }
+            else
+            {
+                // Every symbol initialized: register engines with the math registry and the drawing
+                // managers with the drawing registry, then switch deferred init off.
+                m_mathEngineHub.RegisterMathEngines(m_registryAggregator.GetMathRegistry());
+
+                CDrawingManagerRegistry* drawReg = m_registryAggregator.GetDrawingRegistry();
+                if(drawReg != NULL)
+                    drawReg.RegisterAll(m_drawingManagers, m_drawingManagerSymbols,
+                                        ArraySize(m_drawingManagers));
+
+                m_deferredInitEnabled = false;
+                Print("[DEFERRED-INIT] Deferred per-symbol initialization complete for ",
+                      IntegerToString(m_deferredInitNextSymbol), " symbols");
+            }
+        }
+    }
 
     m_mathEngineHub.FeedMicrostructure(m_mathEngineHub.GetSymbolCount());
 
@@ -4392,21 +4424,12 @@ int GetEAPositionCount() const
     {
         ulong ticket = PositionGetTicket(i);
         if(ticket == 0 || !PositionSelectByTicket(ticket)) continue;
-        if(IsEAOwnedMagic(PositionGetInteger(POSITION_MAGIC))) count++;
+        if(m_tradeManager.IsEAOwnedMagic(PositionGetInteger(POSITION_MAGIC))) count++;
     }
     return count;
 }
 
-bool IsEAOwnedMagic(long magic) const
-{
-    return m_tradeManager.IsEAOwnedMagic(magic);
-}
-
 // Delegates to COrchestratorProfitGuard's static helper.
-double CalculateDailyPnLPercent()
-{
-    return COrchestratorProfitGuard::CalculateDailyPnLPercent();
-}
 
 // AI cleanup helper: called on init failure and from Shutdown().
 void CleanupAISubsystems()
@@ -4530,91 +4553,8 @@ return allSuccess;
 }
 
 bool GetSystemInitialized() const { return m_systemInitialized; }
-bool GetTradingEnabled() const { return m_tradingEnabled; }
 
 CTradeManager* GetTradeManager() { return GetPointer(m_tradeManager); }
-
-bool RestoreAsyncRiskReservations()
-{
-    if(!m_systemInitialized || !m_unifiedRiskManager.IsInitialized())
-        return false;
-
-    SAsyncTradeRequest requests[];
-    bool replayComplete = false;
-    int requestCount = m_tradeManager.GetAsyncRecoverySnapshot(requests, replayComplete);
-    if(requestCount < 0 || !replayComplete)
-    {
-        Print("[ASYNC-RECOVERY] Snapshot or replay incomplete; new entries remain blocked");
-        return false;
-    }
-    int asyncScalpCount = 0;
-    for(int i = 0; i < requestCount; i++)
-    {
-        if(requests[i].executionSource == ASYNC_EXEC_ASYNC)
-            asyncScalpCount++;
-        else if(requests[i].executionSource != ASYNC_EXEC_SYNC ||
-                requests[i].reservationOwnerTag == "" || !requests[i].durableOwnership)
-        {
-            PrintFormat("[ASYNC-RECOVERY] Refusing invalid synchronous ownership | request=%s",
-                        requests[i].requestId);
-            return false;
-        }
-    }
-    if(asyncScalpCount > 0 && !m_scalpEngine.IsInitialized())
-    {
-        Print("[ASYNC-RECOVERY] Unresolved fast-scalp intents require an initialized scalp engine");
-        return false;
-    }
-
-    const long expectedMagic = (long)m_config.magicNumber + MAGIC_ENGINE_FAST_SCALP;
-    for(int i = 0; i < requestCount; i++)
-    {
-        bool fastScalpRequest = requests[i].executionSource == ASYNC_EXEC_ASYNC;
-        string reservationOwner = fastScalpRequest ? requests[i].idempotencyKey
-                                                   : requests[i].reservationOwnerTag;
-        if(requests[i].idempotencyKey == "" || reservationOwner == "" || requests[i].symbol == "" ||
-           (requests[i].orderType != ORDER_TYPE_BUY && requests[i].orderType != ORDER_TYPE_SELL) ||
-           (fastScalpRequest && (long)requests[i].magic != expectedMagic) ||
-           !(requests[i].lot > 0.0) || !MathIsValidNumber(requests[i].lot) ||
-           !(requests[i].price > 0.0) || !MathIsValidNumber(requests[i].price) ||
-           !(requests[i].sl > 0.0) || !MathIsValidNumber(requests[i].sl) ||
-           (fastScalpRequest && !(requests[i].tp > 0.0)) ||
-           !(requests[i].tp >= 0.0) || !MathIsValidNumber(requests[i].tp) ||
-           !(requests[i].riskReservedPct > 0.0) || !MathIsValidNumber(requests[i].riskReservedPct))
-        {
-            PrintFormat("[ASYNC-RECOVERY] Refusing incomplete or unsupported request | request=%s | magic=%I64u",
-                        requests[i].requestId, requests[i].magic);
-            return false;
-        }
-
-        STradeValidationRequest request;
-        request.symbol          = requests[i].symbol;
-        request.orderType       = requests[i].orderType;
-        request.lotSize         = requests[i].lot;
-        request.stopLossPips    = 0.0;
-        request.takeProfitPips  = 0.0;
-        request.strategy        = fastScalpRequest ? "FastScalp" : "Synchronous";
-        request.strategyRole    = fastScalpRequest ? "PRIMARY_ALPHA" : "UNKNOWN";
-        request.strategyCluster = fastScalpRequest ? "TREND_CLUSTER" : "UNKNOWN";
-        request.clusterCode     = fastScalpRequest ? "T" : "UNKNOWN";
-        request.requestTime     = requests[i].submitTime;
-
-        if(!m_unifiedRiskManager.RestoreVirtualPosition(reservationOwner,
-                                                         request,
-                                                         requests[i].riskReservedPct))
-        {
-            PrintFormat("[ASYNC-RECOVERY] Failed to restore shared reservation | request=%s",
-                        requests[i].requestId);
-            return false;
-        }
-    }
-
-    if(asyncScalpCount > 0)
-        m_scalpEngine.RestoreAsyncRiskReservationsNow();
-
-    PrintFormat("[ASYNC-RECOVERY] Restored %d shared risk reservation(s)", requestCount);
-    return true;
-}
 
 // Call after signal generation so per-symbol [AI-VOTE] heartbeat activity is tracked.
 void UpdateAIVoteActivity()

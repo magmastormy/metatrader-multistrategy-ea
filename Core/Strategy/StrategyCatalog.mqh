@@ -217,17 +217,6 @@ void BuildStrategyCatalog()
 
 // 8. Lookups / gates / audit
 
-// Row index for a registration name, -1 when absent.
-int CatalogFindByName(const string name)
-{
-    for(int i = 0; i < g_strategyCatalogCount; i++)
-    {
-        if(g_strategyCatalog[i].name == name)
-            return i;
-    }
-    return -1;
-}
-
 // Symbol whitelist gate. Empty whitelist == every symbol allowed.
 bool CatalogSymbolAllowed(const int i, const string symbol)
 {
@@ -276,6 +265,17 @@ void CatalogApplyConfigWeight(const int siIndex, const double weight)
     PrintFormat("[CATALOG] weight input for siIndex %d has no indicator row - the value reaches nothing", siIndex);
 }
 
+// Row index for a registration name, -1 when absent.
+int CatalogFindByName(const string name)
+{
+    for(int i = 0; i < g_strategyCatalogCount; i++)
+    {
+        if(g_strategyCatalog[i].name == name)
+            return i;
+    }
+    return -1;
+}
+
 // Timeframe config slot; -1 = use the catalog timeframe.
 int CatalogTimeframeConfigSlot(const int i)
 {
@@ -287,6 +287,14 @@ int CatalogTimeframeConfigSlot(const int i)
 // Contributor strings come from CStrategyMgrRoster::GetStrategyName(), which is the row name, so a
 // contributor's class is a fact about its row. Token lists copied from those names drift the moment a
 // row is added or renamed - six indicator rows and one AI row were unreadable that way.
+
+
+
+
+// Contributor strings come from CStrategyMgrRoster::GetStrategyName(), which is the row name, so a
+// contributor's class is a fact about its row. Token lists copied from those names drift the moment a
+// row is added or renamed - six indicator rows and one AI row were unreadable that way.
+
 int CatalogRowOfContributor(const string contributorName)
 {
     if(contributorName == "")
@@ -295,12 +303,6 @@ int CatalogRowOfContributor(const string contributorName)
         if(StringFind(contributorName, g_strategyCatalog[i].name) >= 0)
             return i;
     return -1;
-}
-
-bool CatalogContributorIsIndicator(const string contributorName)
-{
-    int row = CatalogRowOfContributor(contributorName);
-    return (row >= 0 && g_strategyCatalog[row].kind == CAT_KIND_INDICATOR);
 }
 
 bool CatalogContributorIsAI(const string contributorName)
@@ -314,7 +316,6 @@ bool CatalogContributorIsAIKind(const string contributorName, const ENUM_CATALOG
     int row = CatalogRowOfContributor(contributorName);
     return (row >= 0 && g_strategyCatalog[row].aiKind == aiKind);
 }
-
 
 // Report-only audit: prints the resolved slot pair for each indicator row.
 void CatalogLogIndexAudit()

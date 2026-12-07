@@ -90,12 +90,12 @@ private:
     string GenerateObjectName(const string objectType, const string uniqueId);
     string BuildScopedPrefix(const string basePrefix, const string symbol, ENUM_TIMEFRAMES tf);
     bool PrepareSnapshotDraw();
-    bool IsObjectOld(const string objName, int maxAge);
     void DeleteOldObjects(const string prefix, int maxAge);
     bool CheckObjectLimitAndCleanup();
     bool ValidateCoordinates(datetime time1, datetime time2, double price1, double price2);
     bool ValidateTime(datetime time);
     bool ValidatePrice(double price);
+    bool ValidatePoint(datetime time, double price);
     void DebouncedRedraw();
 
 public:
@@ -107,13 +107,6 @@ public:
     void SetMaxObjects(const int maxObjects) { m_maxObjects = MathMax(100, maxObjects); }
     SDrawingConfig GetConfiguration() const { return m_config; }
 
-    // Structure Drawing (HH/HL/LH/LL, BOS, CHOCH)
-    bool DrawSwingHigh(datetime time, double price, const string label = "HH");
-    bool DrawSwingLow(datetime time, double price, const string label = "LL");
-    bool DrawBOS(datetime time1, double price1, datetime time2, double price2, bool isBullish);
-    bool DrawCHOCH(datetime time1, double price1, datetime time2, double price2, bool isBullish);
-
-    bool DrawICT_CHOCH(datetime time, double price, bool isBullish, const string htfLabel = "");
     bool DrawICT_SupplyZone(datetime timeStart, datetime timeEnd, double top, double bottom,
                            const string label = "", int transparency = 85);
     bool DrawICT_DemandZone(datetime timeStart, datetime timeEnd, double top, double bottom,
@@ -131,15 +124,11 @@ public:
 
     bool DrawLiquidityLevel(datetime time1, datetime time2, double price,
                            const string label, bool isSwept = false);
-    bool DrawEqualHighs(datetime time1, datetime time2, datetime time3, double price);
-    bool DrawEqualLows(datetime time1, datetime time2, datetime time3, double price);
 
     bool DrawEntrySignal(datetime time, double price, bool isBuy, double confidence,
                         const string strategyName, const string reason = "");
     bool DrawExitSignal(datetime time, double price, bool wasProfit,
                        const string reason = "");
-    bool DrawStopLoss(datetime time, double price, bool isForBuy);
-    bool DrawTakeProfit(datetime time, double price, bool isForBuy, int level = 1);
 
     bool DrawTrendLine(datetime time1, double price1, datetime time2, double price2,
                       color lineColor = clrWhite, int width = 1, ENUM_LINE_STYLE style = STYLE_SOLID);
@@ -147,26 +136,11 @@ public:
     bool DrawTextLabel(datetime time, double price, const string text,
                       color textColor = clrWhite, int fontSize = 10, ENUM_ANCHOR_POINT anchor = ANCHOR_CENTER);
 
-    bool DrawPattern(const string patternName, datetime &time[], double &price[], int pointCount, color patternColor, int width = 1);
-
     void CleanupOldObjects();
     void CleanupByPrefix(const string prefix);
     void CleanupAll();
-    void DeleteObject(const string objName);
 
-    int GetObjectsDrawn() const { return m_objectsDrawn; }
-    int GetObjectsDeleted() const { return m_objectsDeleted; }
     int GetObjectCount() const { return m_objectsDrawn - m_objectsDeleted; }
-
-    void EnableDebugMode(bool enable) { m_config.enableDebugMode = enable; }
-    bool IsDebugMode() const { return m_config.enableDebugMode; }
-    string GetPrefix() const { return m_prefix; }
-
-    void SetDirty(bool dirty = true) { m_isDirty = dirty; m_lastDirtyTime = TimeCurrent(); }
-    bool IsDirty() const { return m_isDirty; }
-    bool ShouldRedraw();
-
-    void LogStatistics();
 
     int GetCurrentObjectCount();
     bool IsObjectLimitReached();
@@ -193,6 +167,13 @@ bool CChartDrawingManager::DrawHorizontalLevel(double price, color levelColor, c
 {
     if(!m_config.enableDrawing || !m_config.enableSupportResistance)
         return false;
+
+    if(!ValidatePoint(TimeCurrent(), price))
+    {
+        if(m_config.enableDebugMode)
+            Print("[ChartDrawing] Invalid price for horizontal level: ", price);
+        return false;
+    }
 
     PrepareSnapshotDraw();
 
@@ -305,151 +286,6 @@ bool CChartDrawingManager::PrepareSnapshotDraw()
     }
 
     CheckObjectLimitAndCleanup();
-    return true;
-}
-
-bool CChartDrawingManager::DrawSwingHigh(datetime time, double price, const string label)
-{
-    if(!m_config.enableDrawing || !m_config.enableStructure)
-        return false;
-
-    PrepareSnapshotDraw();
-
-    string objName = GenerateObjectName("SWING_HIGH", TimeToString(time));
-
-    ObjectCreate(m_chartID, objName, OBJ_ARROW_DOWN, 0, time, price);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_COLOR, COLOR_SCHEME_BEARISH_PRIMARY);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_WIDTH, 2);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_BACK, false);
-
-    string labelName = objName + "_LABEL";
-    ObjectCreate(m_chartID, labelName, OBJ_TEXT, 0, time, price);
-    ObjectSetString(m_chartID, labelName, OBJPROP_TEXT, label);
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_COLOR, COLOR_SCHEME_TEXT_LIGHT);
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_FONTSIZE, 8);
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_ANCHOR, ANCHOR_BOTTOM);
-
-    m_objectsDrawn += 2;
-    DebouncedRedraw();
-    return true;
-}
-
-bool CChartDrawingManager::DrawSwingLow(datetime time, double price, const string label)
-{
-    if(!m_config.enableDrawing || !m_config.enableStructure)
-        return false;
-
-    PrepareSnapshotDraw();
-
-    string objName = GenerateObjectName("SWING_LOW", TimeToString(time));
-
-    ObjectCreate(m_chartID, objName, OBJ_ARROW_UP, 0, time, price);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_COLOR, COLOR_SCHEME_BULLISH_PRIMARY);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_WIDTH, 2);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_BACK, false);
-
-    string labelName = objName + "_LABEL";
-    ObjectCreate(m_chartID, labelName, OBJ_TEXT, 0, time, price);
-    ObjectSetString(m_chartID, labelName, OBJPROP_TEXT, label);
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_COLOR, COLOR_SCHEME_TEXT_LIGHT);
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_FONTSIZE, 8);
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_ANCHOR, ANCHOR_TOP);
-
-    m_objectsDrawn += 2;
-    DebouncedRedraw();
-    return true;
-}
-
-bool CChartDrawingManager::DrawBOS(datetime time1, double price1, datetime time2, double price2, bool isBullish)
-{
-    if(!m_config.enableDrawing || !m_config.enableStructure)
-        return false;
-
-    PrepareSnapshotDraw();
-
-    string objName = GenerateObjectName("BOS", TimeToString(time2));
-
-    ObjectCreate(m_chartID, objName, OBJ_TREND, 0, time1, price1, time2, price2);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_COLOR, COLOR_SCHEME_STRUCTURE_BOS);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_WIDTH, 2);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_STYLE, STYLE_SOLID);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_RAY_RIGHT, false);
-
-    string labelName = objName + "_LABEL";
-    double midPrice = (price1 + price2) / 2;
-    datetime midTime = (datetime)((time1 + time2) / 2);
-
-    ObjectCreate(m_chartID, labelName, OBJ_TEXT, 0, midTime, midPrice);
-    ObjectSetString(m_chartID, labelName, OBJPROP_TEXT, isBullish ? "BOS↑" : "BOS↓");
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_COLOR, COLOR_SCHEME_STRUCTURE_BOS);
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_FONTSIZE, 9);
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_ANCHOR, ANCHOR_CENTER);
-
-    m_objectsDrawn += 2;
-    DebouncedRedraw();
-    return true;
-}
-
-bool CChartDrawingManager::DrawCHOCH(datetime time1, double price1, datetime time2, double price2, bool isBullish)
-{
-    if(!m_config.enableDrawing || !m_config.enableStructure)
-        return false;
-
-    PrepareSnapshotDraw();
-
-    string objName = GenerateObjectName("CHOCH", TimeToString(time2));
-
-    ObjectCreate(m_chartID, objName, OBJ_TREND, 0, time1, price1, time2, price2);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_COLOR, COLOR_SCHEME_STRUCTURE_CHOCH);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_WIDTH, 2);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_STYLE, STYLE_DASH);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_RAY_RIGHT, false);
-
-    string labelName = objName + "_LABEL";
-    double midPrice = (price1 + price2) / 2;
-    datetime midTime = (datetime)((time1 + time2) / 2);
-
-    ObjectCreate(m_chartID, labelName, OBJ_TEXT, 0, midTime, midPrice);
-    ObjectSetString(m_chartID, labelName, OBJPROP_TEXT, isBullish ? "CHOCH↑" : "CHOCH↓");
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_COLOR, COLOR_SCHEME_STRUCTURE_CHOCH);
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_FONTSIZE, 9);
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_ANCHOR, ANCHOR_CENTER);
-
-    m_objectsDrawn += 2;
-    DebouncedRedraw();
-    return true;
-}
-
-// Single-point CHOCH marker (DrawCHOCH spans two points); htfLabel is appended in brackets when set
-bool CChartDrawingManager::DrawICT_CHOCH(datetime time, double price, bool isBullish, const string htfLabel)
-{
-    if(!m_config.enableDrawing || !m_config.enableStructure)
-        return false;
-
-    PrepareSnapshotDraw();
-
-    string objName = GenerateObjectName("ICT_CHOCH", TimeToString(time));
-
-    int arrowCode = isBullish ? 233 : 234;  // Up/Down arrows
-    ObjectCreate(m_chartID, objName, OBJ_ARROW, 0, time, price);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_ARROWCODE, arrowCode);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_COLOR, COLOR_SCHEME_STRUCTURE_CHOCH);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_WIDTH, 4);
-    ObjectSetInteger(m_chartID, objName, OBJPROP_BACK, false);
-
-    string labelName = objName + "_LABEL";
-    string labelText = isBullish ? "CHOCH↑" : "CHOCH↓";
-    if(htfLabel != "")
-        labelText += " [" + htfLabel + "]";
-
-    ObjectCreate(m_chartID, labelName, OBJ_TEXT, 0, time, price);
-    ObjectSetString(m_chartID, labelName, OBJPROP_TEXT, labelText);
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_COLOR, COLOR_SCHEME_STRUCTURE_CHOCH);
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_FONTSIZE, 10);
-    ObjectSetInteger(m_chartID, labelName, OBJPROP_ANCHOR, isBullish ? ANCHOR_BOTTOM : ANCHOR_TOP);
-
-    m_objectsDrawn += 2;
-    DebouncedRedraw();
     return true;
 }
 
@@ -605,6 +441,13 @@ bool CChartDrawingManager::DrawLiquidityLevel(datetime time1, datetime time2, do
     if(!m_config.enableDrawing || !m_config.enableLiquidity)
         return false;
 
+    if(!ValidateCoordinates(time1, time2, price, price))
+    {
+        if(m_config.enableDebugMode)
+            Print("[ChartDrawing] Invalid liquidity level | t1=", time1, " t2=", time2, " price=", price);
+        return false;
+    }
+
     PrepareSnapshotDraw();
 
     string objName = GenerateObjectName("LIQUIDITY", label + "_" + TimeToString(time1));
@@ -632,6 +475,13 @@ bool CChartDrawingManager::DrawEntrySignal(datetime time, double price, bool isB
 {
     if(!m_config.enableDrawing || !m_config.enableSignalMarkers)
         return false;
+
+    if(!ValidatePoint(time, price))
+    {
+        if(m_config.enableDebugMode)
+            Print("[ChartDrawing] Invalid entry signal | time=", time, " price=", price);
+        return false;
+    }
 
     PrepareSnapshotDraw();
 
@@ -696,16 +546,6 @@ void CChartDrawingManager::DeleteOldObjects(const string prefix, int maxAge)
             }
         }
     }
-}
-
-bool CChartDrawingManager::IsObjectOld(const string objName, int maxAge)
-{
-    datetime objTime = (datetime)ObjectGetInteger(m_chartID, objName, OBJPROP_TIME);
-    if(objTime == 0)
-        return false;
-
-    int objBar = iBarShift(m_symbol, m_timeframe, objTime);
-    return (objBar > maxAge);
 }
 
 void CChartDrawingManager::CleanupAll()
@@ -783,65 +623,17 @@ bool CChartDrawingManager::CheckObjectLimitAndCleanup()
     return true;
 }
 
-void CChartDrawingManager::DeleteObject(const string objName)
-{
-    if(ObjectFind(m_chartID, objName) >= 0)
-    {
-        ObjectDelete(m_chartID, objName);
-        m_objectsDeleted++;
-    }
-}
-
-bool CChartDrawingManager::DrawEqualHighs(datetime time1, datetime time2, datetime time3, double price)
-{
-    PrepareSnapshotDraw();
-
-    if(!DrawLiquidityLevel(time1, time3, price, "EQH", false))
-        return false;
-
-    string objName1 = GenerateObjectName("EQH_M1", TimeToString(time1));
-    ObjectCreate(m_chartID, objName1, OBJ_ARROW_STOP, 0, time1, price);
-
-    string objName2 = GenerateObjectName("EQH_M2", TimeToString(time2));
-    ObjectCreate(m_chartID, objName2, OBJ_ARROW_STOP, 0, time2, price);
-
-    if(time3 > time2)
-    {
-        string objName3 = GenerateObjectName("EQH_M3", TimeToString(time3));
-        ObjectCreate(m_chartID, objName3, OBJ_ARROW_STOP, 0, time3, price);
-    }
-
-    DebouncedRedraw();
-    return true;
-}
-
-bool CChartDrawingManager::DrawEqualLows(datetime time1, datetime time2, datetime time3, double price)
-{
-    PrepareSnapshotDraw();
-
-    if(!DrawLiquidityLevel(time1, time3, price, "EQL", false))
-        return false;
-
-    string objName1 = GenerateObjectName("EQL_M1", TimeToString(time1));
-    ObjectCreate(m_chartID, objName1, OBJ_ARROW_CHECK, 0, time1, price);
-
-    string objName2 = GenerateObjectName("EQL_M2", TimeToString(time2));
-    ObjectCreate(m_chartID, objName2, OBJ_ARROW_CHECK, 0, time2, price);
-
-    if(time3 > time2)
-    {
-        string objName3 = GenerateObjectName("EQL_M3", TimeToString(time3));
-        ObjectCreate(m_chartID, objName3, OBJ_ARROW_CHECK, 0, time3, price);
-    }
-
-    DebouncedRedraw();
-    return true;
-}
-
 bool CChartDrawingManager::DrawExitSignal(datetime time, double price, bool wasProfit, const string reason)
 {
     if(!m_config.enableDrawing || !m_config.enableSignalMarkers)
         return false;
+
+    if(!ValidatePoint(time, price))
+    {
+        if(m_config.enableDebugMode)
+            Print("[ChartDrawing] Invalid exit signal | time=", time, " price=", price);
+        return false;
+    }
 
     PrepareSnapshotDraw();
 
@@ -867,22 +659,18 @@ bool CChartDrawingManager::DrawExitSignal(datetime time, double price, bool wasP
     return true;
 }
 
-// time and isForBuy are unused; delegates to DrawHorizontalLevel, which draws a horizontal ray
-bool CChartDrawingManager::DrawStopLoss(datetime time, double price, bool isForBuy)
-{
-    return DrawHorizontalLevel(price, clrRed, "SL", STYLE_SOLID, 1, true);
-}
-
-bool CChartDrawingManager::DrawTakeProfit(datetime time, double price, bool isForBuy, int level)
-{
-    return DrawHorizontalLevel(price, clrGreen, "TP" + IntegerToString(level), STYLE_DASH, 1, true);
-}
-
 bool CChartDrawingManager::DrawTrendLine(datetime time1, double price1, datetime time2, double price2,
                       color lineColor, int width, ENUM_LINE_STYLE style)
 {
     if(!m_config.enableDrawing || !m_config.enableTrendLines)
         return false;
+
+    if(!ValidateCoordinates(time1, time2, price1, price2))
+    {
+        if(m_config.enableDebugMode)
+            Print("[ChartDrawing] Invalid trend line | t1=", time1, " p1=", price1, " t2=", time2, " p2=", price2);
+        return false;
+    }
 
     PrepareSnapshotDraw();
 
@@ -905,6 +693,13 @@ bool CChartDrawingManager::DrawTextLabel(datetime time, double price, const stri
     if(!m_config.enableDrawing)
         return false;
 
+    if(!ValidatePoint(time, price))
+    {
+        if(m_config.enableDebugMode)
+            Print("[ChartDrawing] Invalid text label | time=", time, " price=", price);
+        return false;
+    }
+
     PrepareSnapshotDraw();
 
     string objName = GenerateObjectName("TXT", text + "_" + TimeToString(time));
@@ -921,33 +716,6 @@ bool CChartDrawingManager::DrawTextLabel(datetime time, double price, const stri
 }
 
 // One OBJ_TREND per adjacent point pair; a failed segment is skipped and the call returns false
-bool CChartDrawingManager::DrawPattern(const string patternName, datetime &time[], double &price[], int pointCount, color patternColor, int width)
-{
-    if(!m_config.enableDrawing || pointCount < 2)
-        return false;
-
-    PrepareSnapshotDraw();
-
-    bool success = true;
-    for(int i = 0; i < pointCount - 1; i++)
-    {
-        string segName = GenerateObjectName(patternName, IntegerToString(i));
-        if(!ObjectCreate(m_chartID, segName, OBJ_TREND, 0, time[i], price[i], time[i+1], price[i+1]))
-        {
-            success = false;
-            continue;
-        }
-
-        ObjectSetInteger(m_chartID, segName, OBJPROP_COLOR, patternColor);
-        ObjectSetInteger(m_chartID, segName, OBJPROP_WIDTH, width);
-        ObjectSetInteger(m_chartID, segName, OBJPROP_STYLE, STYLE_SOLID);
-        ObjectSetInteger(m_chartID, segName, OBJPROP_RAY_RIGHT, false);
-        m_objectsDrawn++;
-    }
-
-    DebouncedRedraw();
-    return success;
-}
 
 // Accepts any past time and anything up to 24 h in the future
 bool CChartDrawingManager::ValidateTime(datetime time)
@@ -1001,51 +769,23 @@ bool CChartDrawingManager::ValidateCoordinates(datetime time1, datetime time2, d
     return true;
 }
 
-// Consumes m_isDirty and reports a redraw when the current bar index changed; false when drawing is off
-bool CChartDrawingManager::ShouldRedraw()
+bool CChartDrawingManager::ValidatePoint(datetime time, double price)
 {
-    if(!m_config.enableDrawing)
+    if(!ValidateTime(time))
+    {
+        if(m_config.enableDebugMode)
+            Print("[ChartDrawing] Invalid time: ", time);
         return false;
-
-    int currentBar = iBarShift(m_symbol, m_timeframe, TimeCurrent());
-
-    // Nothing in this repo calls ShouldRedraw, so the dirty flag never gates drawing today
-    if(m_isDirty)
-    {
-        m_isDirty = false;
-        m_lastBarDrawn = currentBar;
-        return true;
     }
 
-    if(currentBar != m_lastBarDrawn)
+    if(!ValidatePrice(price))
     {
-        m_lastBarDrawn = currentBar;
-        return true;
+        if(m_config.enableDebugMode)
+            Print("[ChartDrawing] Invalid price: ", price);
+        return false;
     }
 
-    return false;
-}
-
-void CChartDrawingManager::LogStatistics()
-{
-    int currentObjects = ObjectsTotal(m_chartID);
-    int ourObjects = 0;
-
-    for(int i = 0; i < currentObjects; i++)
-    {
-        string objName = ObjectName(m_chartID, i);
-        if(StringFind(objName, m_prefix) == 0)
-            ourObjects++;
-    }
-
-    PrintFormat("[ChartDrawing] Stats | Symbol: %s | TF: %s | Prefix: %s",
-                m_symbol, EnumToString(m_timeframe), m_prefix);
-    PrintFormat("[ChartDrawing] Stats | Objects Drawn: %d | Objects Deleted: %d",
-                m_objectsDrawn, m_objectsDeleted);
-    PrintFormat("[ChartDrawing] Stats | Current Managed Objects: %d | Total Chart Objects: %d",
-                ourObjects, currentObjects);
-    PrintFormat("[ChartDrawing] Stats | Max Age: %d bars | Dirty: %s | Last Cleanup: %s",
-                m_config.maxObjectAge, m_isDirty ? "Yes" : "No", TimeToString(m_lastCleanup));
+    return true;
 }
 
 int CChartDrawingManager::GetCurrentObjectCount()

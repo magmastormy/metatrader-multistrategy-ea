@@ -43,6 +43,7 @@ struct SOrchestratorConfig
     int     maxPositionsTotal;
     int     maxPositionsPerSymbol;
     int     maxTradeSendsPerCycle;
+    double  maxSymbolLotCap;          // 0 = off; per-symbol lot size cap (binds on size, not gate)
 
     // Strategy selection
     bool    enableMomentum;
@@ -82,6 +83,7 @@ struct SOrchestratorConfig
     bool    enableOpeningRangeBreakout;
     bool    enableICTSessionGap;
     bool    enableICTStructureShift;
+    ENUM_STRATEGY_INDEX singleStrategy;   // SI_NONE = all strategies; any SI_* = only that strategy runs
 
     // EA operating mode
     ENUM_EA_MODE eaMode;
@@ -328,6 +330,7 @@ struct SOrchestratorConfig
     int     dormancyStrikeBars;
     int     dormancyCooldownMinutes;
     int     maxPositionsSameBase;
+    int     maxFamilyPositions;
     bool    enableClusterRiskGovernance;
     bool    enableClusterMutex;
     int     riskMaxConcurrentPerCluster;
@@ -392,6 +395,8 @@ struct SOrchestratorConfig
         maxPositionsTotal = 15;
         maxPositionsPerSymbol = 5;
         maxTradeSendsPerCycle = 3;
+        maxSymbolLotCap = 0.0;
+        maxFamilyPositions = 4;
 
         enableMomentum = true;
         enableTrend = true;
@@ -430,6 +435,7 @@ struct SOrchestratorConfig
         enableOpeningRangeBreakout = true;
         enableICTSessionGap = true;
         enableICTStructureShift = true;
+        singleStrategy = SI_NONE;
 
         eaMode = EA_MODE_HYBRID;
         enableVisualAnalysis = true;
@@ -657,6 +663,7 @@ struct SOrchestratorConfig
         dormancyStrikeBars = 3;
         dormancyCooldownMinutes = 30;
         maxPositionsSameBase = 3;
+        maxFamilyPositions = 4;
         enableClusterRiskGovernance = true;
         enableClusterMutex = true;
         riskMaxConcurrentPerCluster = 3;
@@ -686,7 +693,7 @@ struct SOrchestratorConfig
         skewStepLargeThreshold = 0.5;
         sessionDSTOffsetHours = 0;
 
-        // Strategy timeframes are filled by InitializeStrategyConfigs().
+        // Strategy timeframes are filled by CStrategyConfigBuilder::Initialize().
         strategyConfigCount = 0;
     }
 

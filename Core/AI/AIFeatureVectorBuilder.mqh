@@ -62,11 +62,6 @@ private:
         return value;
     }
 
-    static bool IsKillZoneTime(const int hour)
-    {
-        return (hour >= 2 && hour <= 5) || (hour >= 7 && hour <= 10) || (hour >= 20 && hour <= 23);
-    }
-
     static bool EnsureBars(const string symbol, const ENUM_TIMEFRAMES timeframe, const int barShift, const int requiredLookback)
     {
         // Enforce minimum bar shift of 1 to prevent look-ahead bias

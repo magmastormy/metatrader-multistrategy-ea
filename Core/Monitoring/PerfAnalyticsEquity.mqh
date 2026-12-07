@@ -84,7 +84,6 @@ public:
     double GetMaxDrawdown(void) const { return m_maxDrawdown; }
     double GetPeakEquity(void) const { return m_peakEquity; }
     double GetCurrentEquity(void) const { return m_currentEquity; }
-    double GetEquityHistoryPeak(void) const { return m_equityHistoryPeak; }
 };
 
 #endif // CORE_PERF_ANALYTICS_EQUITY_MQH

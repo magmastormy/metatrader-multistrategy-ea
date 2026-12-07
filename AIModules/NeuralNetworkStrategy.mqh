@@ -14,7 +14,6 @@
 #include "MetaLabeler.mqh"
 #include "CNeuralCore.mqh"
 #include "CNeuralTrainingDataManager.mqh"
-#include "CNeuralCheckpointManager.mqh"
 
 // Checkpoint constants - only define if not already defined by CNeuralCheckpointManager
 #ifndef NN_CHECKPOINT_MAGIC
@@ -148,14 +147,6 @@ public:
     double GetGlobalQuantile() const { return m_globalQuantile; }
     double GetAlpha() const { return m_alphaACI; }
     int GetCurrentRegime() const { return m_currentRegime; }
-    int GetRegimeScoreCount(const int regime) const
-    {
-        if(regime < 0 || regime >= CONFORMAL_REGIMES) return 0;
-        int cnt = 0;
-        for(int i = 0; i < m_count; i++)
-            if(m_regimes[i] == regime) cnt++;
-        return cnt;
-    }
 };
 
 class CNeuralRegimeTracker
@@ -250,55 +241,9 @@ public:
         ArrayInitialize(m_importance, 0.0);
     }
 
-    void Deinit() {}
     void Update(const double &features[], const int size, const double baseConfidence, CNeuralNetworkStrategy &nn);
     void LogTopFeatures(const int topN = 10);
 };
-
-// STrainingExample and SBarrierEntry are defined in CNeuralTrainingDataManager.mqh (included via CNeuralCore.mqh)
-// CBarrierLabelResolver is also defined in CNeuralTrainingDataManager.mqh with a guard
-
-#ifndef CBarrierLabelResolver_MQH
-#define CBarrierLabelResolver_MQH
-class CBarrierLabelResolver
-{
-public:
-    // WARNING (Theme 2 audit): this helper is DEAD in the live pipeline — the live path
-    // re-implements labeling inline in ResolveBarriers() with the OPPOSITE class encoding
-    // (upper-hit = class 1 BUY, lower-hit = class 2 SELL). This version returns upper=2 /
-    // lower=1, which is INVERTED vs the live scheme. Do NOT wire it into live labeling or it
-    // will silently flip every label. Kept only for the legacy CTrainingDataManager path.
-    static int ResolveLabel(const double upperBarrier, const double lowerBarrier,
-                           const double exitPrice, const double entryPrice,
-                           const datetime expiryTime, const datetime currentTimestamp)
-    {
-        if(exitPrice <= 0.0 || entryPrice <= 0.0)
-            return 0;
-
-        if(exitPrice >= upperBarrier)
-            return 2;
-        else if(exitPrice <= lowerBarrier)
-            return 1;
-        else
-            return 0;
-    }
-
-    static double CalculateBarrierRatio(const double upperBarrier, const double lowerBarrier, const double entryPrice)
-    {
-        if(entryPrice <= 0.0)
-            return 1.0;
-
-        double upperDist = MathAbs(upperBarrier - entryPrice);
-        double lowerDist = MathAbs(entryPrice - lowerBarrier);
-        double totalDist = upperDist + lowerDist;
-
-        if(totalDist <= 0.0)
-            return 1.0;
-
-        return upperDist / totalDist;
-    }
-};
-#endif // CBarrierLabelResolver_MQH
 
 class CNeuralNetworkStrategy
 {
@@ -382,8 +327,6 @@ private:
     double           m_cachedConfidence;
     string           m_lastLoadStatus;
     uint             m_randomState;
-    CTransformerBrain* m_transformerRef;
-    bool             m_ownsTransformerRef;
     CConformalPredictor m_conformal;
     CMetaLabeler       m_metaLabeler;
     CNeuralRegimeTracker m_regimeTracker;
@@ -1839,8 +1782,6 @@ public:
         m_cachedSignal = TRADE_SIGNAL_NONE;
         m_cachedConfidence = 0.0;
         m_lastLoadStatus = "COLD_START";
-        m_transformerRef = NULL;
-        m_ownsTransformerRef = false;
         m_symbol = "";
         m_timeframe = PERIOD_CURRENT;
         m_trainHead = 0;
@@ -1869,8 +1810,6 @@ public:
     {
         if(m_initialized)
             SaveCheckpointAtomic(true);
-        if(m_ownsTransformerRef && CheckPointer(m_transformerRef) == POINTER_DYNAMIC)
-            delete m_transformerRef;
     }
 
     bool Initialize(string symbol, ENUM_TIMEFRAMES timeframe)
@@ -1894,14 +1833,6 @@ public:
                     m_symbol, EnumToString(m_timeframe), m_assetClassId,
                     m_barrierK, m_barrierVertBars, m_lastLoadStatus);
         return true;
-    }
-
-    void SetTransformerRef(CTransformerBrain* transformerRef, const bool takeOwnership = false)
-    {
-        if(m_ownsTransformerRef && CheckPointer(m_transformerRef) == POINTER_DYNAMIC && m_transformerRef != transformerRef)
-            delete m_transformerRef;
-        m_transformerRef = transformerRef;
-        m_ownsTransformerRef = takeOwnership;
     }
 
     void SetOnlineTrainingEnabled(const bool enabled)
@@ -1937,23 +1868,7 @@ public:
         m_temperature = MathMax(AI_MIN_TEMPERATURE, MathMin(AI_MAX_TEMPERATURE, temperature));
     }
 
-    void SetNormalizationDecay(const double decay)
-    {
-        m_normalizationDecay = MathMax(0.001, MathMin(0.2, decay));
-    }
 
-    void SetFeatureImportanceEnabled(const bool enabled) { m_featureImportanceEnabled = enabled; }
-    bool IsFeatureImportanceEnabled() const { return m_featureImportanceEnabled; }
-
-    // Set asset class and update barrier parameters accordingly
-    void SetAssetClass(const int assetClassId)
-    {
-        m_assetClassId = MathMax(0, MathMin(9, assetClassId));
-        m_barrierK = m_barrierKByClass[m_assetClassId];
-        m_barrierVertBars = m_barrierVertBarsByClass[m_assetClassId];
-        PrintFormat("[NEURAL-NET] Asset class set to %d | barrierK=%.2f | vertBars=%d | Symbol=%s",
-                    m_assetClassId, m_barrierK, m_barrierVertBars, m_symbol);
-    }
 
     int GetAssetClass() const { return m_assetClassId; }
     double GetBarrierK() const { return m_barrierK; }
@@ -1982,8 +1897,6 @@ public:
     {
         m_regimeTracker.GetProbabilities(out);
     }
-
-    double GetNormalizationDecay() const { return m_normalizationDecay; }
 
     double GetTemperature() const
     {
@@ -2086,11 +1999,6 @@ public:
         return signal;
     }
 
-    ENUM_TRADE_SIGNAL GetNeuralSignal(double &confidence)
-    {
-        return GetNeuralSignalCached(confidence);
-    }
-
     double GetConfidenceForFeatures(const double &features[], const int size)
     {
         if(size < FEATURE_VECTOR_SIZE)
@@ -2168,19 +2076,6 @@ public:
         return false;
     }
 
-    bool UpdateTradeResult(datetime tradeTime, double profitLoss)
-    {
-        for(int i = m_barrierCount - 1; i >= 0; i--)
-        {
-            if(m_barrierBuffer[i].entryBarTime <= tradeTime && !m_barrierBuffer[i].resolved)
-            {
-                m_barrierBuffer[i].linkedToTrade = true;
-                return true;
-            }
-        }
-        return false;
-    }
-
     void TrainNetwork()
     {
         if(!m_enableOnlineTraining)
@@ -2236,10 +2131,6 @@ public:
         }
     }
 
-    int GetTrainingExampleCount()
-    {
-        return m_trainCount;    }
-
     int GetCompletedTradesCount()
     {
         return (int)m_resolvedLabelCount;
@@ -2252,46 +2143,12 @@ public:
         return (double)m_dirCorrectCount / (double)m_dirResolvedCount;
     }
 
-    long GetDirectionalResolvedCount() const { return m_dirResolvedCount; }
-    long GetDirectionalCorrectCount() const  { return m_dirCorrectCount; }
-
-    bool SaveNetwork()
-    {
-        return SaveCheckpointAtomic(true);
-    }
-
     // Wrapper for adapter compatibility
     bool SaveCheckpoint()
     {
         return SaveCheckpointAtomic(false);
     }
 
-    bool LoadNetwork()
-    {
-        return LoadCheckpoint();
-    }
-
-    void GetModelHealthStats(int &totalObservations,
-                             int &tradeLinkedLabels,
-                             int &pseudoLabels,
-                             int &pendingLabels,
-                             int &trainingSteps,
-                             int &checkpointWrites,
-                             int &epoch,
-                             double &lastLoss)
-    {
-        totalObservations = m_totalObservations;
-        tradeLinkedLabels = m_tradeLinkedLabels;
-        pseudoLabels = (int)m_resolvedLabelCount;
-        pendingLabels = 0;
-        for(int i = 0; i < m_barrierCount && i < NN_MAX_PERSISTED_SAMPLES; i++)
-            if(!m_barrierBuffer[i].resolved)
-                pendingLabels++;
-        trainingSteps = m_trainingSteps;
-        checkpointWrites = m_checkpointWrites;
-        epoch = m_epoch;
-        lastLoss = m_lastLoss;
-    }
 };
 
 void CFeatureImportance::Update(const double &features[], const int size, const double baseConfidence, CNeuralNetworkStrategy &nn)

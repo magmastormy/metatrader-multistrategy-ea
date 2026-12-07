@@ -146,11 +146,6 @@ public:
       RecalculatePhase();
    }
 
-   SSkewStepAnalysisResult GetLastResult() const { return m_lastResult; }
-   double GetSizingMultiplier() const { return m_lastResult.sizingMultiplier; }
-   ENUM_SKEW_STEP_PHASE GetPhase() const { return m_lastResult.phase; }
-   bool IsCounterMoveDue() const { return m_lastResult.isCounterMoveDue; }
-
    string GetPhaseName() const
    {
       switch(m_lastResult.phase)
@@ -181,7 +176,6 @@ public:
       }
 
       bool IsInitialized() const { return m_initialized; }
-      int GetTotalStepsRecorded() const { return m_totalSteps; }
    };
 
 #endif // CORE_ENGINES_SKEW_STEP_ANALYZER_MQH

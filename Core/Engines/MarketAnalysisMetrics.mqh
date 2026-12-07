@@ -65,7 +65,6 @@ public:
     //--- Raw (unguarded) snapshots of the published metrics
     double TrendStrengthValue() const { return m_trendStrength; }
     double VolatilityValue()    const { return m_volatility; }
-    double VolumeProfileValue() const { return m_volumeProfile; }
 
     //--- Guarded public readers
     double GetCurrentVolatility() const;

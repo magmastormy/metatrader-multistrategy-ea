@@ -626,7 +626,6 @@ public:
     double GetHurstValue() const          { return m_snapshot.hurstValue; }
     ENUM_HURST_REGIME GetRegime() const   { return m_snapshot.regime; }
     double GetConfidence() const          { return m_snapshot.confidence; }
-    int    GetBarCount() const            { return m_snapshot.barCount; }
     double GetMeanRevWeightMult() const   { return m_snapshot.meanRevWeightMult; }
     double GetMomentumWeightMult() const  { return m_snapshot.momentumWeightMult; }
     double GetTrendWeightMult() const     { return m_snapshot.trendWeightMult; }

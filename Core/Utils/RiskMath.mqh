@@ -23,31 +23,6 @@ public:
         return 0.0;
     }
 
-    // Safe wrapper that returns a minimum valid denominator (1.0) to avoid
-    // division by zero. Use this when a non-zero denominator is required.
-    static double GetSafeRiskDenominator()
-    {
-        double denom = GetRiskDenominator();
-        return (denom > 0.0) ? denom : 1.0;
-    }
-
-    // Absolute risk amount -> percent on the stress-aware denominator; 0 if invalid.
-    static double RiskAmountToPercent(double riskAmount)
-    {
-        double denom = GetRiskDenominator();
-        if(denom <= 0.0)
-            return 0.0;
-        return (riskAmount / denom) * 100.0;
-    }
-
-    // Risk percent -> absolute amount on the stress-aware denominator; 0 if invalid.
-    static double RiskPercentToAmount(double riskPercent)
-    {
-        double denom = GetRiskDenominator();
-        if(denom <= 0.0)
-            return 0.0;
-        return denom * (riskPercent / 100.0);
-    }
 };
 
 #endif // CORE_UTILS_RISK_MATH_MQH

@@ -113,16 +113,8 @@ public:
         UpdateAll();
     }
 
-    // Show/hide panel
-    void SetVisible(bool v) {
-        m_visible = v;
-        UpdateVisibility();
-    }
 
     bool IsVisible() const { return m_visible; }
-
-    // Toggle visibility
-    void Toggle() { SetVisible(!m_visible); }
 
     // Cleanup
     void Destroy() {
@@ -268,14 +260,6 @@ private:
         ObjectSetInteger(m_chartId, name, OBJPROP_COLOR, clr);
     }
 
-    void UpdateVisibility() {
-        for(int i = 0; i < m_objectCount; i++) {
-            if(m_objectNames[i] != "") {
-                ObjectSetInteger(m_chartId, m_objectNames[i], OBJPROP_HIDDEN, !m_visible);
-            }
-        }
-        ChartRedraw(m_chartId);
-    }
 };
 
 #endif // CORE_VISUALIZATION_RISK_DASHBOARD_PANEL_MQH

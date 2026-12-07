@@ -146,16 +146,6 @@ public:
         return true;
     }
 
-    bool SetInputEnabled(const string name, const bool enabled)
-    {
-        int index = FindIndexByName(name);
-        if(index < 0)
-            return false;
-        m_descriptors[index].inputEnabled = enabled;
-        RefreshModeFlags();
-        return true;
-    }
-
     bool SetWeight(const string name, const double weight)
     {
         int index = FindIndexByName(name);

@@ -170,7 +170,6 @@ public:
 // Accessors
     bool NeedsRiskReduction(void) const { return m_needsRiskReduction; }
     bool NeedsParameterAdjustment(void) const { return m_needsParameterAdjustment; }
-    bool IsPerformanceFlagAcceptable(void) const { return m_performanceAcceptable; }
 };
 
 #endif // CORE_PERF_ANALYTICS_RISKTRIGGERS_MQH

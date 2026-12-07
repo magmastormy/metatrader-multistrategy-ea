@@ -317,8 +317,6 @@ public:
 
     void SetHurstEngine(CHurstEngine* engine) { m_hurstEngine = engine; }
 
-    void SetSyntheticMode(bool enabled) { m_isSynthetic = enabled; }
-
     // Synthetic-indices path: 1.5σ BB touch + spike only, no RSI or volume filters
     ENUM_TRADE_SIGNAL GetSignalSynthetic(double &confidence)
     {
@@ -560,19 +558,6 @@ private:
         avgWidth /= validBars;
 
         return currentWidth > avgWidth;
-    }
-
-    // Dynamic TP target: the BB middle line.
-    double GetDynamicTP(ENUM_TRADE_SIGNAL direction)
-    {
-        if(m_bbHandle == INVALID_HANDLE)
-            return 0.0;
-
-        double bbMiddle[1];
-        if(CopyBuffer(m_bbHandle, 0, 1, 1, bbMiddle) <= 0)
-            return 0.0;
-
-        return bbMiddle[0];
     }
 
     // ADX for the trend lockout: -1 when unavailable, and the caller must block on -1 - a 0.0 sentinel

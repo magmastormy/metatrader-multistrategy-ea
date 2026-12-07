@@ -137,17 +137,6 @@ public:
                             ENUM_TRADE_SIGNAL attemptedSignal,
                             const string reason);
 
-    void LogStrategySelection(const string &selectedStrategies[], const double &weights[],
-                               const string reason);
-
-    void LogEnsembleDecision(const string &strategies[], ENUM_TRADE_SIGNAL &signals[],
-                             const string &selectedStrategies[], const double &weights[],
-                             ENUM_TRADE_SIGNAL finalSignal, double finalConfidence,
-                             const string reason);
-
-    void LogMultiTimeframeAnalysis(const string &strategies[], ENUM_TRADE_SIGNAL &signals[],
-                                   const double &confidences[], const ENUM_TIMEFRAMES &timeframes[]);
-
     // Unified ICT structure logging
     void LogSMCDetection(const string type,
                         const string symbol,
@@ -167,17 +156,11 @@ public:
 
     // Analysis methods
     string GetDiagnosticSummary();
-    string GetStrategyPerformance(const string strategyName);
-    string GetConflictAnalysis();
-    string GetTimeframeAnalysis();
 
-    int GetTotalSignals() const { return m_totalSignals; }
-    int GetConflictCount() const { return m_conflicts; }
     double GetConflictRate() const { return m_totalSignals > 0 ? (double)m_conflicts / m_totalSignals : 0.0; }
 
     // Configuration
     void SetLogLevel(int level) { m_logLevel = level; }
-    void EnableDiagnostics(bool enable) { m_enabled = enable; }
 
     // Validation
     bool ValidateAndLogConfidence(const string strategyName, const string symbol, const double confidence);

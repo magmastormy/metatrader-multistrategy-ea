@@ -370,12 +370,6 @@ public:
     {
         return RegimeToString(m_lastSnapshot.state);
     }
-
-    double GetMaxSpreadToAtrRatio() const { return m_config.maxSpreadToAtrRatio; }
-    double GetLateEntryZScoreLimit() const { return m_config.lateEntryZScoreLimit; }
-    ENUM_REGIME_STATE GetConfirmedState() const { return m_lastSnapshot.confirmedState; }
-    double GetRegimeConfidence() const { return m_lastSnapshot.regimeConfidence; }
-    int GetRegimeStabilityBars() const { return m_lastSnapshot.regimeStabilityBars; }
 };
 
 #endif // REGIME_ENGINE_MQH

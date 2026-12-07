@@ -56,7 +56,6 @@ struct SMarketStructure
     datetime lastBMSTime;
     double lastBMSPrice;
 
-    bool trendConfirmed;
     int consecutiveBMS;
 
     ENUM_STRUCTURE_BREAK_TYPE lastBreakType;
@@ -71,7 +70,7 @@ struct SMarketStructure
     SMarketStructure() : currentHigh(0), currentLow(0), previousHigh(0), previousLow(0),
                         isBullishStructure(false), isBearishStructure(false), isConsolidating(true),
                         lastBMSType(BMS_NONE), lastBMSTime(0), lastBMSPrice(0),
-                        trendConfirmed(false), consecutiveBMS(0),
+                        consecutiveBMS(0),
                         lastBreakType(STRUCT_BREAK_NONE), lastBreakWasCHoCH(false),
                         lastBreakWasBOS(false), chochCount(0), bosCount(0),
                         lastChochTime(0), lastBosTime(0), lastBreakPrice(0) {}
@@ -127,43 +126,23 @@ public:
     bool                Initialize(const string symbol, ENUM_TIMEFRAMES timeframe, int swingStrength = 3);
     void                Update();
     
-    bool                IdentifyISP(bool &isBullish);
-    
-    bool                ConfirmTrend(bool isBullish);
-    
     ENUM_BMS_TYPE       DetectBMS();
     bool                HasStructureBreak();
     bool                HasBMS(int maxBarsAgo = 5);
     
     void                UpdateMultiplexStructure();
-    bool                IsValidMultiplexSetup(ENUM_TRADE_SIGNAL &signal);
-    bool                IsHTFAligned(bool bullish);
     bool                IsCISD(const ENUM_POSITION_TYPE direction, const int barShift = 1);
     bool                HasRecentBullishCISD(const int maxBarsAgo = 3);
     bool                HasRecentBearishCISD(const int maxBarsAgo = 3);
     
-    SMarketStructure    GetStructure() const { return m_structure; }
-    bool                IsBullish() const { return m_structure.isBullishStructure; }
-    bool                IsBearish() const { return m_structure.isBearishStructure; }
     bool                IsBullishStructure() const { return m_structure.isBullishStructure; }
     bool                IsBearishStructure() const { return m_structure.isBearishStructure; }
-    bool                IsTrendConfirmed() const { return m_structure.trendConfirmed; }
     int                 GetConsecutiveBMS() const { return m_structure.consecutiveBMS; }
 
-    ENUM_STRUCTURE_BREAK_TYPE GetLastBreakType() const { return m_structure.lastBreakType; }
     bool WasLastBreakCHoCH() const { return m_structure.lastBreakWasCHoCH; }
     bool WasLastBreakBOS()   const { return m_structure.lastBreakWasBOS; }
-    int  GetCHoCHCount()     const { return m_structure.chochCount; }
-    int  GetBOSCount()       const { return m_structure.bosCount; }
-    
-    int                 GetSwingHighCount() const { return m_highCount; }
-    int                 GetSwingLowCount() const { return m_lowCount; }
-    bool                GetLastSwingHigh(SStructuralPoint &swing);
-    bool                GetLastSwingLow(SStructuralPoint &swing);
 
-    bool                DetectFastCHOCH();              // 1-bar close beyond structure level
     bool                DetectFastCHOCH(bool &bullishBreak); // same, reporting the break direction
-    bool                DetectWickBOS();                 // Wick penetration = immediate BOS
     bool                DetectCISDDisplacement();        // Displacement > 1.5 ATR = CISD confirmation
     double              GetSwingHighLevel(int lookback = 20);
     double              GetSwingLowLevel(int lookback = 20);
@@ -303,105 +282,6 @@ void CMarketStructureAnalyzer::FindStructuralPoints(int lookback)
     }
 }
 
-// ISP: a >=5-bar range holding inside 0.30 * ATR that price then breaks
-bool CMarketStructureAnalyzer::IdentifyISP(bool &isBullish)
-{
-    double atr = GetATR(14);
-    if(!MathIsValidNumber(atr) || atr <= 0.0 || Bars(m_symbol, m_timeframe) < 22)
-        return false;
-
-    double consolidationThreshold = atr * 0.30;
-    
-    int consolidationBars = 0;
-    double consolidationHigh = 0;
-    double consolidationLow = DBL_MAX;
-    
-    for(int i = 2; i <= 21; i++)
-    {
-        if(iTime(m_symbol, m_timeframe, i) == 0)
-            return false;
-
-        double high = iHigh(m_symbol, m_timeframe, i);
-        double low = iLow(m_symbol, m_timeframe, i);
-        if(!MathIsValidNumber(high) || !MathIsValidNumber(low) || high < low)
-            return false;
-        
-        if(consolidationHigh == 0) consolidationHigh = high;
-        if(consolidationLow == DBL_MAX) consolidationLow = low;
-        
-        consolidationHigh = MathMax(consolidationHigh, high);
-        consolidationLow = MathMin(consolidationLow, low);
-        
-        double range = consolidationHigh - consolidationLow;
-        if(range < consolidationThreshold)
-            consolidationBars++;
-        else
-            break;
-    }
-    
-    if(consolidationBars < 5)
-        return false;
-    
-    if(iTime(m_symbol, m_timeframe, 1) == 0)
-        return false;
-
-    double currentHigh = iHigh(m_symbol, m_timeframe, 1);
-    double currentLow = iLow(m_symbol, m_timeframe, 1);
-    if(!MathIsValidNumber(currentHigh) || !MathIsValidNumber(currentLow) || currentHigh < currentLow)
-        return false;
-    
-    if(currentHigh > consolidationHigh)
-    {
-        isBullish = true;
-        m_structure.currentHigh = currentHigh;
-        return true;
-    }
-    
-    if(currentLow < consolidationLow)
-    {
-        isBullish = false;
-        m_structure.currentLow = currentLow;
-        return true;
-    }
-    
-    return false;
-}
-
-bool CMarketStructureAnalyzer::ConfirmTrend(bool isBullish)
-{
-    if(isBullish)
-    {
-        bool newHigh = (m_structure.currentHigh > m_structure.previousHigh);
-        bool higherLow = (m_structure.currentLow > m_structure.previousLow);
-        
-        if(newHigh && higherLow)
-        {
-            m_structure.isBullishStructure = true;
-            m_structure.isBearishStructure = false;
-            m_structure.isConsolidating = false;
-            m_structure.trendConfirmed = true;
-            m_structure.consecutiveBMS++;
-            return true;
-        }
-    }
-    else
-    {
-        bool newLow = (m_structure.currentLow < m_structure.previousLow);
-        bool lowerHigh = (m_structure.currentHigh < m_structure.previousHigh);
-        
-        if(newLow && lowerHigh)
-        {
-            m_structure.isBearishStructure = true;
-            m_structure.isBullishStructure = false;
-            m_structure.isConsolidating = false;
-            m_structure.trendConfirmed = true;
-            m_structure.consecutiveBMS++;
-            return true;
-        }
-    }
-    
-    return false;
-}
 
 ENUM_BMS_TYPE CMarketStructureAnalyzer::DetectBMS()
 {
@@ -715,35 +595,7 @@ void CMarketStructureAnalyzer::AnalyzeStructure(STFStructure &tfStruct)
     }
 }
 
-bool CMarketStructureAnalyzer::IsValidMultiplexSetup(ENUM_TRADE_SIGNAL &signal)
-{
-    UpdateMultiplexStructure();
-    
-    // HTF and LTF must agree; the MTF is computed but not consulted here
-    if(m_htf.isBullish && m_ltf.isBullish)
-    {
-        signal = TRADE_SIGNAL_BUY;
-        return true;
-    }
-    
-    if(m_htf.isBearish && m_ltf.isBearish)
-    {
-        signal = TRADE_SIGNAL_SELL;
-        return true;
-    }
-    
-    return false;
-}
 
-bool CMarketStructureAnalyzer::IsHTFAligned(bool bullish)
-{
-    UpdateMultiplexStructure();
-    
-    if(bullish)
-        return m_htf.isBullish;
-    else
-        return m_htf.isBearish;
-}
 
 bool CMarketStructureAnalyzer::IsCISD(const ENUM_POSITION_TYPE direction, const int barShift)
 {
@@ -810,26 +662,8 @@ bool CMarketStructureAnalyzer::HasRecentBearishCISD(const int maxBarsAgo)
     return false;
 }
 
-bool CMarketStructureAnalyzer::GetLastSwingHigh(SStructuralPoint &swing)
-{
-    if(m_highCount <= 0) return false;
-    swing = m_highs[0];
-    return true;
-}
 
-bool CMarketStructureAnalyzer::GetLastSwingLow(SStructuralPoint &swing)
-{
-    if(m_lowCount <= 0) return false;
-    swing = m_lows[0];
-    return true;
-}
 
-// Fast CHoCH: one closed bar's close beyond the nearest swing level
-bool CMarketStructureAnalyzer::DetectFastCHOCH()
-{
-    bool ignored;
-    return DetectFastCHOCH(ignored);
-}
 
 bool CMarketStructureAnalyzer::DetectFastCHOCH(bool &bullishBreak)
 {
@@ -853,24 +687,6 @@ bool CMarketStructureAnalyzer::DetectFastCHOCH(bool &bullishBreak)
     return false;
 }
 
-// Wick BOS: a closed bar's wick penetrating a swing level counts immediately
-bool CMarketStructureAnalyzer::DetectWickBOS()
-{
-    // Closed bars only, matching the shift-1 convention every other read here uses.
-    double high1 = iHigh(m_symbol, m_timeframe, 1);
-    double low1 = iLow(m_symbol, m_timeframe, 1);
-    if(high1 <= 0 || low1 <= 0) return false;
-
-    double swingHigh = GetSwingHighLevel(10);
-    if(swingHigh > 0 && high1 > swingHigh)
-        return true;
-
-    double swingLow = GetSwingLowLevel(10);
-    if(swingLow > 0 && low1 < swingLow)
-        return true;
-
-    return false;
-}
 
 // CISD displacement: the 5-bar close range must exceed 1.5 ATR
 bool CMarketStructureAnalyzer::DetectCISDDisplacement()

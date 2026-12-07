@@ -427,31 +427,6 @@ public:
         return snap;
     }
 
-    void LogDiagnostics()
-    {
-        ENUM_VPIN_TOXICITY regime = ClassifyToxicity(m_currentVPIN);
-        string regimeStr = "";
-        switch(regime)
-        {
-            case VPIN_TOXICITY_LOW:     regimeStr = "LOW";      break;
-            case VPIN_TOXICITY_MEDIUM:  regimeStr = "MEDIUM";   break;
-            case VPIN_TOXICITY_HIGH:    regimeStr = "HIGH";     break;
-            case VPIN_TOXICITY_EXTREME: regimeStr = "EXTREME";  break;
-            default:                    regimeStr = "UNKNOWN";  break;
-        }
-
-        double mult = GetPositionSizeMultiplier();
-        bool warmedUp = IsWarmedUp();
-
-        string msg = StringFormat("VPIN=%.4f | regime=%s | mult=%.2f | buckets=%d/%d | warmedUp=%s | blockNew=%s",
-                                  m_currentVPIN, regimeStr, mult,
-                                  m_completedBuckets, m_numBuckets,
-                                  warmedUp ? "Y" : "N",
-                                  ShouldBlockNewPositions() ? "Y" : "N");
-
-        ThrottledLog(msg);
-    }
-
 // Wipes tick/bucket state: call on deinit or when the symbol changes
     void Reset()
     {

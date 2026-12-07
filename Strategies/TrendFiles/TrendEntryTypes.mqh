@@ -77,9 +77,6 @@ public:
     STrendEntrySignal   GetBestEntry();
 
     // Configuration
-    void                SetPullbackTolerance(double pips) { m_pullbackTolerance = pips; }
-    void                SetMinConsistencyBars(int bars) { m_minConsistencyBars = bars; }
-    void                SetMinADXForContinuation(double adx) { m_minADXForContinuation = adx; }
 };
 
 CTrendEntryTypes::CTrendEntryTypes() :

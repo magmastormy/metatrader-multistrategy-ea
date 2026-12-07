@@ -51,14 +51,7 @@ private:
 public:
     COrchestratorMathEngineHub() : m_mathEngineCount(0) {}
 
-    int GetMathEngineCount() { return m_mathEngineCount; }
     int GetSymbolCount()     { return ArraySize(m_mathEngineSymbols); }
-
-    string GetSymbolAt(int idx)
-    {
-        if(idx < 0 || idx >= ArraySize(m_mathEngineSymbols)) return "";
-        return m_mathEngineSymbols[idx];
-    }
 
     int FindSymbolIndex(const string symbol)
     {

@@ -59,51 +59,6 @@ public:
 
     int Count() const { return m_entryCount; }
 
-    // Initialize or get existing neural net for symbol
-    CNeuralNetworkStrategy* GetOrCreateNeuralNet(const string symbol, ENUM_TIMEFRAMES timeframe, double confidenceThreshold)
-    {
-        if(symbol == "") return NULL;
-
-        int idx = GetIndex(symbol);
-
-        if(m_entries[idx].neuralNet == NULL)
-        {
-            m_entries[idx].neuralNet = new CNeuralNetworkStrategy();
-            if(m_entries[idx].neuralNet != NULL)
-            {
-                m_entries[idx].neuralNet.SetConfidenceThreshold(confidenceThreshold);
-
-                if(!m_entries[idx].neuralNet.Initialize(symbol, timeframe))
-                {
-                    Print("[NeuralNetRegistry] Failed to initialize NN for ", symbol);
-                    if(CheckPointer(m_entries[idx].neuralNet) == POINTER_DYNAMIC) { delete m_entries[idx].neuralNet; m_entries[idx].neuralNet = NULL; }
-                    return NULL;
-                }
-
-                m_entries[idx].timeframe = timeframe;
-                m_entries[idx].active = true;
-                Print("[NeuralNetRegistry] Neural Network created for ", symbol);
-            }
-        }
-
-        return m_entries[idx].neuralNet;
-    }
-
-    CAIStrategyAdapter* GetOrCreateAIAdapter(const string symbol, CNeuralNetworkStrategy* neuralNet)
-    {
-        if(symbol == "" || neuralNet == NULL) return NULL;
-
-        int idx = GetIndex(symbol);
-
-        if(m_entries[idx].aiAdapter == NULL)
-        {
-            m_entries[idx].aiAdapter = new CAIStrategyAdapter(neuralNet);
-            Print("[NeuralNetRegistry] AI Adapter created for ", symbol);
-        }
-
-        return m_entries[idx].aiAdapter;
-    }
-
     CNeuralNetworkStrategy* GetNeuralNet(const string symbol)
     {
         int idx = GetIndex(symbol, false);

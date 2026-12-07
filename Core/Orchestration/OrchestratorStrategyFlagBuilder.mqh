@@ -76,8 +76,9 @@ public:
                 continue;
             }
             flags[si] = on;
-            // Curated mode force-enables the rows marked curatedEnable; a false enableX input does not switch those off.
-            if(config.useCuratedStrategySet && CatalogCuratedEnable(i)) flags[si] = true;
+            // Curated mode force-enables the rows marked curatedEnable, but only when the operator has not
+            // explicitly switched the row off. An explicit false enableX input always wins over curated.
+            if(config.useCuratedStrategySet && CatalogCuratedEnable(i) && on) flags[si] = true;
         }
 
         return true;
@@ -136,6 +137,15 @@ public:
                 symbolFlags[SI_TREND] = true;
                 symbolFlags[SI_MOMENTUM] = true;
             }
+        }
+
+        // Single-strategy mode: only the selected strategy runs at will. Overrides every other
+        // enable path (global input, curated force-enable, symbol-class profiling) so the operator
+        // can isolate exactly one strategy for testing or live use.
+        if(config.singleStrategy != SI_NONE && config.singleStrategy >= 0 && config.singleStrategy < STRATEGY_COUNT)
+        {
+            for(int si = 0; si < STRATEGY_COUNT; si++)
+                if(si != config.singleStrategy) symbolFlags[si] = false;
         }
 
         return true;

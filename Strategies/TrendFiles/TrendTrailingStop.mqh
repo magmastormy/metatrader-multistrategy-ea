@@ -71,14 +71,6 @@ public:
 
     bool                ShouldExitEarly(const STradeTrailInfo &trade);
 
-    // Configuration
-    void                SetBreakEvenRR(double rr) { m_breakEvenRR = rr; }
-    void                SetBreakEvenBuffer(double pips) { m_breakEvenBuffer = pips; }
-    void                SetEMABuffer(double pips) { m_emaBuffer = pips; }
-    void                SetATRMultiplier(double mult) { m_atrMultiplier = mult; }
-    void                SetTrailingMethod(STradeTrailInfo &tradeInfo, ENUM_TRAILING_METHOD method)
-                        { tradeInfo.method = method; }
-
     // EMA-based stops
     double              GetEMA21TrailStop(bool isBuy);
     double              GetEMA8TrailStop(bool isBuy);

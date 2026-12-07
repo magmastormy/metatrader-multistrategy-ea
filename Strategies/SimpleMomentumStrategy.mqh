@@ -433,37 +433,9 @@ public:
         m_scalpCooldownSeconds = MathMax(5, cooldownSeconds);
     }
 
+
 // Hysteresis depth: 1 is lenient, larger values demand a longer-held crossover.
-    void SetMinimumConfirmationBars(const int bars)
-    {
-        m_minConfirmationBars = MathMax(1, MathMin(bars, 5));
-        PrintFormat("[MOMENTUM] Minimum confirmation bars set to %d", m_minConfirmationBars);
-    }
-
-    int GetMinimumConfirmationBars() const { return m_minConfirmationBars; }
-
-    void SetRSIThresholds(double overbought, double oversold)
-    {
-        m_rsiOverbought = MathMax(60.0, MathMin(90.0, overbought));
-        m_rsiOversold = MathMax(10.0, MathMin(40.0, oversold));
-    }
-
-    void SetADXThreshold(double threshold)
-    {
-        m_adxThreshold = MathMax(10.0, MathMin(40.0, threshold));
-    }
-
 // Scalping must run M1-M15; trend-following needs M5 or higher to avoid false crosses.
-    void SetScalpTimeframeBounds(const ENUM_TIMEFRAMES minTf, const ENUM_TIMEFRAMES maxTf)
-    {
-        m_minScalpTimeframe = minTf;
-        m_maxScalpTimeframe = maxTf;
-        PrintFormat("[MOMENTUM] Scalp timeframe bounds set: %s to %s",
-                   EnumToString(m_minScalpTimeframe), EnumToString(m_maxScalpTimeframe));
-    }
-
-    ENUM_TIMEFRAMES GetMinScalpTimeframe() const { return m_minScalpTimeframe; }
-    ENUM_TIMEFRAMES GetMaxScalpTimeframe() const { return m_maxScalpTimeframe; }
 
     bool ValidateTimeframeSuitability()
     {

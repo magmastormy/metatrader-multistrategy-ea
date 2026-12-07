@@ -290,11 +290,6 @@ public:
             return m_currentCorrelationId;
         }
 
-        // Get log statistics
-        static int GetLogCount() { return m_logCount; }
-        static long GetFileSizeBytes() { return m_fileSizeBytes; }
-        static int GetLineCount() { return m_lineCount; }
-
         static bool IsEnabled() { return m_enabled; }
 
     // Log with full entry
@@ -397,11 +392,6 @@ public:
         entry.correlationId = correlationId;
         entry.jsonData = jsonData;
         Log(entry);
-    }
-
-    // Specialized logging for common event types
-    static void LogHeartbeat(const string component, const string jsonData) {
-        LogInfo(component, "Heartbeat", "HEARTBEAT", "", m_currentCorrelationId, jsonData);
     }
 
     static void LogTradeOpen(const string symbol, const ENUM_TRADE_SIGNAL signal,

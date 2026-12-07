@@ -199,30 +199,6 @@ public:
                 m_evalStartIndex = (m_evalStartIndex + 1) % m_managerCount;
         }
 
-    void RecordDormancyWarning(const string symbol)
-    {
-        int idx = FindDormantIndex(symbol);
-        if(idx < 0)
-        {
-            idx = m_dormantCount;
-            ArrayResize(m_dormantSymbols, idx + 1);
-            ArrayResize(m_dormantWarningCount, idx + 1);
-            ArrayResize(m_dormantCooldownUntil, idx + 1);
-            m_dormantSymbols[idx] = symbol;
-            m_dormantWarningCount[idx] = 0;
-            m_dormantCooldownUntil[idx] = 0;
-            m_dormantCount++;
-        }
-
-        m_dormantWarningCount[idx]++;
-        if(m_dormantWarningCount[idx] >= m_dormancyStrikeBars)
-        {
-            m_dormantCooldownUntil[idx] = TimeCurrent() + m_dormancyCooldownMinutes * 60;
-            PrintFormat("[DORMANT-COOLDOWN] %s | %d consecutive no-signal cycles | cooling down %d min",
-                        symbol, m_dormantWarningCount[idx], m_dormancyCooldownMinutes);
-        }
-    }
-
     void ClearDormancyWarning(const string symbol)
     {
         int idx = FindDormantIndex(symbol);
@@ -301,16 +277,6 @@ public:
 
         PrintFormat("[DORMANT-REMOVED] %s | entry removed from tracking", symbol);
     }
-
-        int FindManagerIndex(const string symbol) const
-        {
-            for(int i = 0; i < m_managerCount; i++)
-            {
-                if(m_symbols[i] == symbol)
-                    return i;
-            }
-            return -1;
-        }
 
         // Results go into results[managerIdx] so the consumer's index-by-manager pairing stays
         // correct; signalsGenerated only counts non-empty slots.

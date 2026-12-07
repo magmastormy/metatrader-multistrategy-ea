@@ -34,9 +34,6 @@ public:
     }
     void SetManagedMagicRangeMax(const long rangeMax) { m_managedMagicRangeMax = rangeMax; }
 
-    long GetManagedMagic() const         { return m_managedMagic; }
-    long GetManagedMagicRangeMax() const { return m_managedMagicRangeMax; }
-
     //--- ownership predicate / partial-close guard
     bool IsEAOwnedMagic(long magic) const;
     bool IsPositionIdStillOpen(const ulong positionId) const;

@@ -92,8 +92,6 @@ public:
         ArrayResize(m_entries, 0);
     }
 
-    void SetTtlMs(uint ttlMs) { m_ttlMs = (ttlMs > 0) ? ttlMs : 1000; }
-
     bool TryGet(const string symbol,
                 ENUM_SIGNAL_EVAL_MODE evalMode,
                 ENUM_TRADE_SIGNAL &signal,
@@ -149,13 +147,6 @@ public:
         }
     }
 
-    void InvalidateAll()
-    {
-        for(int i = 0; i < m_count; i++)
-            m_entries[i].valid = false;
-        m_count = 0;
-        ArrayResize(m_entries, 0);
-    }
 };
 
 #endif // __CONSENSUS_CACHE_MQH__

@@ -54,14 +54,6 @@ public:
     double GetSupportFloorNewBar() const               { return m_supportFloorNewBar; }
     double GetSupportFloorIntrabar() const             { return m_supportFloorIntrabar; }
     bool   IsAdaptiveQuorumEnabled() const             { return m_adaptiveQuorumEnabled; }
-    double GetAdaptiveQualityThreshold1Voter() const   { return m_adaptiveQualityThreshold_1voter; }
-    double GetAdaptiveSupportFloor1Voter() const       { return m_adaptiveSupportFloor_1voter; }
-    double GetAdaptiveQualityThreshold2Voters() const  { return m_adaptiveQualityThreshold_2voters; }
-    double GetAdaptiveSupportFloor2Voters() const      { return m_adaptiveSupportFloor_2voters; }
-    double GetAdaptiveQualityThreshold3Plus() const    { return m_adaptiveQualityThreshold_3plus; }
-    double GetAdaptiveSupportFloor3Plus() const        { return m_adaptiveSupportFloor_3plus; }
-    bool   IsRegimeRelaxActive() const                 { return m_regimeRelaxActive; }
-    double GetRegimeRelaxFactor() const                { return m_regimeRelaxFactor; }
 
     double GetParticipationFormulaBase() const         { return m_participationFormulaBase; }
     double GetParticipationFormulaCoeff() const        { return m_participationFormulaCoeff; }

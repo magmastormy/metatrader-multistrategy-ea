@@ -106,9 +106,6 @@ private:
     double CalculateVolatilityTargetSize(const string symbol, double stopLossPips);
     double CalculateEquityCurveSize(const string symbol, double stopLossPips);
         double ApplyModifiers(double baseSize, const string symbol, double stopLossPips, double confidence, const string corrId = "");
-            double GetATR(const string symbol, int period, ENUM_TIMEFRAMES timeframe = PERIOD_CURRENT);
-        void UpdateRiskMetrics();
-    void InvalidateATRHandle(const string symbol);
 
 public:
     CPositionSizer();
@@ -121,14 +118,10 @@ public:
     void RegisterVPINFilter(const string symbol, CVPINFilter* filter);
     int  VPINFilterCount() const;
     string DescribeModifiers() const;
-    void SetIndicatorManager(CIndicatorManager* manager);
-    void SetErrorHandler(CEnhancedErrorHandler* handler);
-    void SetPerformanceAnalytics(CPerformanceAnalytics* analytics);
 
     bool AddModifier(CPositionSizerModifier* modifier);
 
         double CalculatePositionSize(const string symbol, double stopLossPips, double confidence = 1.0);
-        double CalculatePositionSizeWithMode(const string symbol, double stopLossPips, ENUM_POSITION_SIZING_MODE mode, double confidence = 1.0);
         double CalculatePositionSizeWithRisk(const string symbol, double stopLossPips, double riskPercent, double confidence = 1.0);
 
                 double CapLotForDailyBudget(const string symbol, ENUM_ORDER_TYPE orderType, double lotSize,
@@ -136,12 +129,6 @@ public:
                                              double remainingDailyRisk, double maxBudgetFraction);
 
             bool ValidatePositionSize(const string symbol, double &lotSize, double stopLossPips);
-
-    double GetCurrentTotalRisk() const;
-    double GetDailyRiskUsed() const;
-    void RegisterTradeRisk(double riskPercent);
-    void UnregisterTradeRisk(double riskPercent);
-    void ResetDailyRisk();
 
     void UpdateRiskPercent(double newRiskPercent);
     void UpdateMaxLotSize(double newMaxLotSize);
@@ -164,7 +151,6 @@ public:
 
         void SetLogLevel(int level);
 
-        string GetDiagnostics() const;
     };
 
     #endif // CORE_POSITION_SIZER_MQH
@@ -287,20 +273,6 @@ string CPositionSizer::DescribeModifiers() const
     return names;
 }
 
-void CPositionSizer::SetIndicatorManager(CIndicatorManager* manager)
-{
-    m_indicatorManager = manager;
-}
-
-void CPositionSizer::SetErrorHandler(CEnhancedErrorHandler* handler)
-{
-    m_errorHandler = handler;
-}
-
-void CPositionSizer::SetPerformanceAnalytics(CPerformanceAnalytics* analytics)
-{
-    m_performanceAnalytics = analytics;
-}
 
 bool CPositionSizer::AddModifier(CPositionSizerModifier* modifier)
 {
@@ -367,14 +339,6 @@ double CPositionSizer::CalculatePositionSize(const string symbol, double stopLos
     return finalSize;
 }
 
-double CPositionSizer::CalculatePositionSizeWithMode(const string symbol, double stopLossPips, ENUM_POSITION_SIZING_MODE mode, double confidence)
-{
-    ENUM_POSITION_SIZING_MODE oldMode = m_params.sizingMode;
-    m_params.sizingMode = mode;
-    double size = CalculatePositionSize(symbol, stopLossPips, confidence);
-    m_params.sizingMode = oldMode;
-        return size;
-    }
 
     double CPositionSizer::CalculatePositionSizeWithRisk(const string symbol, double stopLossPips, double riskPercent, double confidence)
     {
@@ -623,35 +587,6 @@ double CPositionSizer::NormalizeVolume(const string symbolParam, double volume)
     return normalized;
 }
 
-double CPositionSizer::GetCurrentTotalRisk() const
-{
-    return m_currentTotalRisk;
-}
-
-double CPositionSizer::GetDailyRiskUsed() const
-{
-    return m_dailyRiskUsed;
-}
-
-void CPositionSizer::RegisterTradeRisk(double riskPercent)
-{
-    m_currentTotalRisk += MathMax(0.0, riskPercent);
-    m_dailyRiskUsed += MathMax(0.0, riskPercent);
-    m_openPositions++;
-}
-
-void CPositionSizer::UnregisterTradeRisk(double riskPercent)
-{
-    m_currentTotalRisk = MathMax(0.0, m_currentTotalRisk - MathMax(0.0, riskPercent));
-    m_dailyRiskUsed = MathMax(0.0, m_dailyRiskUsed - MathMax(0.0, riskPercent));
-    m_openPositions = MathMax(0, m_openPositions - 1);
-}
-
-void CPositionSizer::ResetDailyRisk()
-{
-    m_dailyRiskUsed = 0.0;
-    Print("[PositionSizer] Daily risk reset");
-}
 
 void CPositionSizer::UpdateRiskPercent(double newRiskPercent)
 {
@@ -751,109 +686,9 @@ double CPositionSizer::CalculateRiskPerLot(const string symbolParam, const doubl
     return riskPerLot;
 }
 
-double CPositionSizer::GetATR(const string symbol, int period, ENUM_TIMEFRAMES timeframe)
-{
-    if(m_indicatorManager != NULL)
-    {
-        int handle = m_indicatorManager.GetATRHandle(symbol, timeframe, period);
-        if(handle != INVALID_HANDLE)
-        {
-            double atr[];
-            if(CopyBuffer(handle, 0, 0, 1, atr) > 0)
-                return atr[0];
-        }
-    }
 
-    // Fallback: this sizer's own handle, rebuilt when symbol or period changes
-    if(m_atrSymbol != symbol || m_atrPeriod != period)
-    {
-        InvalidateATRHandle(symbol);
-        m_atrHandle = iATR(symbol, timeframe, period);
-        m_atrSymbol = symbol;
-        m_atrPeriod = period;
-    }
 
-    if(m_atrHandle == INVALID_HANDLE) {
-        return 0.0;
-    }
 
-    double atr[];
-    if(CopyBuffer(m_atrHandle, 0, 0, 1, atr) <= 0) {
-        return 0.0;
-    }
-
-    return atr[0];
-}
-
-void CPositionSizer::InvalidateATRHandle(const string symbol)
-{
-    if(m_atrHandle != INVALID_HANDLE && m_atrSymbol == symbol)
-    {
-        IndicatorRelease(m_atrHandle);
-        m_atrHandle = INVALID_HANDLE;
-        m_atrSymbol = "";
-    }
-}
-
-void CPositionSizer::UpdateRiskMetrics()
-{
-    m_currentTotalRisk = 0.0;
-    m_openPositions = 0;
-
-    // Counts only EA-owned positions: positions opened by other EAs or manually do not
-    // reduce this EA's sizing headroom. IsMagicOwned() is the single ownership rule
-    // (Core/Utils/MagicRange.mqh); when ownership is not yet configured it returns false
-    // for everything, so this pass reports zero until ConfigureMagicOwnership has run.
-    for(int i = 0; i < PositionsTotal(); i++)
-    {
-        ulong ticket = PositionGetTicket(i);
-        if(ticket <= 0) continue;
-        if(!PositionSelectByTicket(ticket)) continue;
-        if(!IsMagicOwned(PositionGetInteger(POSITION_MAGIC))) continue;
-
-        string symbol = PositionGetString(POSITION_SYMBOL);
-        double volume = PositionGetDouble(POSITION_VOLUME);
-        double sl = PositionGetDouble(POSITION_SL);
-        double openPrice = PositionGetDouble(POSITION_PRICE_OPEN);
-        ENUM_POSITION_TYPE type = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
-
-        if(sl <= 0.0)
-            continue;
-
-        double stopLossPips = 0.0;
-        double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
-
-        // Pips back out as price distance / point only: stops sit at pips*point and CalculateRiskPerLot expects that
-        if(type == POSITION_TYPE_BUY)
-            stopLossPips = (openPrice - sl) / point;
-        else
-            stopLossPips = (sl - openPrice) / point;
-
-        if(stopLossPips <= 0.0)
-            continue;
-
-        double riskPerLot = CalculateRiskPerLot(symbol, stopLossPips);
-        if(riskPerLot <= 0.0)
-            continue;
-
-        double riskDollar = riskPerLot * volume;
-        double riskDenominator = GetRiskDenominator();
-        if(riskDenominator > 0.0)
-        {
-            double riskPct = (riskDollar / riskDenominator) * 100.0;
-            m_currentTotalRisk += riskPct;
-            m_openPositions++;
-        }
-    }
-    // No post-loop division by the risk denominator: riskPct is already a percentage, and dividing again understated
-    // m_currentTotalRisk (~100x on $10k equity), permanently disarming the portfolio-risk cap.
-}
-
-string CPositionSizer::GetDiagnostics() const
-{
-    return StringFormat("PosSizer: Risk=%.2f%% | Daily=%.2f%% | Open=%d | Modifiers=%d",
-                        m_currentTotalRisk, m_dailyRiskUsed, m_openPositions, m_modifierCount);
-}
 
 // Clear all modifiers (non-owning clear - EA owns modifiers)
 void CPositionSizer::ClearModifiers()

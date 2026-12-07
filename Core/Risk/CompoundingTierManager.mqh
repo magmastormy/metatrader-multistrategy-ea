@@ -530,34 +530,11 @@ public:
         return fallback;
     }
 
-// The four accessors below are percent (0-100 scale) except GetMaxConcurrent (position count); each returns a
-// hardcoded fallback (1.0 / 3 / 15.0 / 10.0) when no tier is active. No caller in this repo invokes them.
-    double GetRiskPerTrade() const
-    {
-        if(m_currentTierIndex >= 0 && m_currentTierIndex < m_tierCount)
-            return m_tiers[m_currentTierIndex].riskPerTradeOverride;
-        return 1.0;
-    }
-
     int GetMaxConcurrent() const
     {
         if(m_currentTierIndex >= 0 && m_currentTierIndex < m_tierCount)
             return m_tiers[m_currentTierIndex].maxConcurrentOverride;
         return 3;
-    }
-
-    double GetDailyLossLimit() const
-    {
-        if(m_currentTierIndex >= 0 && m_currentTierIndex < m_tierCount)
-            return m_tiers[m_currentTierIndex].dailyLossLimitOverride;
-        return 15.0;
-    }
-
-    double GetDrawdownCritical() const
-    {
-        if(m_currentTierIndex >= 0 && m_currentTierIndex < m_tierCount)
-            return m_tiers[m_currentTierIndex].drawdownCriticalOverride;
-        return 10.0;
     }
 
 // Milestones are multiples of the equity captured at Initialize (1.25x, 1.5x, 2x, 3x, 6x); "" when none crossed

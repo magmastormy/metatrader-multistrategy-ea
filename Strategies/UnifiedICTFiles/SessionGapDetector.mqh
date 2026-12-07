@@ -59,8 +59,6 @@ private:
     bool            DetectNWOG();
     void            UpdateFillStatus(SSessionGap &gap);
     double          GetATR(int period);
-    bool            IsNewDay();
-    bool            IsNewWeek();
     int             FindBarAtTime(datetime t);
 
 public:
@@ -81,7 +79,6 @@ public:
     bool            IsNearGapMidpoint(double price, double tolerancePct = 0.10);
 
     // Gap counts
-    int             GetHistoryCount() const { return m_historyCount; }
 };
 
 CSessionGapDetector::CSessionGapDetector() :

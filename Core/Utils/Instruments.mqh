@@ -247,32 +247,6 @@ bool IsSyntheticIndexSymbolName(const string symbol)
             IsPairsArbitrageSyntheticSymbolName(symbol));
 }
 
-// Detect Deriv family ID from symbol name
-// Priority order matches CDerivAssetProfiler::DetectFamily()
-// Returns: 0-17 for known families, -1 for non-Deriv symbols
-int DetectFamilyId(const string symbol)
-{
-    if(IsBoomCrashSyntheticSymbolName(symbol))    return 0;   // DERIV_CRASH_BOOM
-    if(IsDexSyntheticSymbolName(symbol))           return 4;   // DERIV_DEX
-    if(IsJumpSyntheticSymbolName(symbol))           return 3;   // DERIV_JUMP
-    if(IsVolSwitchSyntheticSymbolName(symbol))      return 10;  // DERIV_VOL_SWITCH (before Volatility!)
-    if(IsDriftSwitchSyntheticSymbolName(symbol))    return 11;  // DERIV_DRIFT_SWITCH
-    if(IsSkewStepSyntheticSymbolName(symbol))       return 9;   // DERIV_SKEW_STEP
-    if(IsMultiStepSyntheticSymbolName(symbol))      return 5;   // DERIV_MULTISTEP
-    if(IsStepSyntheticSymbolName(symbol))           return 2;   // DERIV_STEP
-    if(IsSpotVolatilitySyntheticSymbolName(symbol)) return 17;  // DERIV_SPOT_VOLATILITY (before Volatility: spot names also carry "VOLATILITY ")
-    if(IsVolatilitySyntheticSymbolName(symbol))     return 1;   // DERIV_VOLATILITY
-    if(IsExponentialSyntheticSymbolName(symbol))    return 6;   // DERIV_EXPONENTIAL
-    if(IsHybridSyntheticSymbolName(symbol))         return 7;   // DERIV_HYBRID
-    if(IsRangeBreakSyntheticSymbolName(symbol))     return 8;   // DERIV_RANGE_BREAK
-    if(IsTrekSyntheticSymbolName(symbol))           return 12;  // DERIV_TREK
-    if(IsTacticalSyntheticSymbolName(symbol))       return 13;  // DERIV_TACTICAL
-    if(IsDerivedSyntheticSymbolName(symbol))        return 14;
-    if(IsStableSpreadSyntheticSymbolName(symbol))   return 15;  // DERIV_STABLE_SPREAD
-    if(IsPairsArbitrageSyntheticSymbolName(symbol)) return 16;  // DERIV_PAIRS_ARBITRAGE
-    return -1;
-}
-
 // Non-Deriv asset class detection functions
 
 bool IsMetalsSymbolName(const string symbol)
@@ -553,26 +527,7 @@ public:
     }
 
     // Public accessor merges manual/auto discovery logic
-    int GetTradableSymbols(string &outSymbols[], const bool refreshIfNeeded = true)
-    {
-        if(refreshIfNeeded && !m_directory.useManual)
-            DiscoverFromMarketWatch(false);
 
-        int size = ArraySize(m_directory.symbols);
-        if(size == 0)
-        {
-            DiscoverFromMarketWatch(true);
-            size = ArraySize(m_directory.symbols);
-        }
-
-        ArrayResize(outSymbols, size);
-        for(int i = 0; i < size; ++i)
-            outSymbols[i] = m_directory.symbols[i];
-        return size;
-    }
-
-    bool UseManualMode() const { return m_directory.useManual; }
-    datetime LastDiscovery() const { return m_directory.lastDiscovery; }
     void ForceRefresh() { DiscoverFromMarketWatch(true); }
 };
 

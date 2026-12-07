@@ -152,20 +152,15 @@ public:
     
     SAIModelMetrics GetCurrentMetrics(void) const { return m_currentMetrics; }
     
-    double GetAccuracyByRegime(const ENUM_MARKET_REGIME regime);
     
-    bool IsPerformanceImproving(void);
     bool IsPerformanceDegrading(void);
     
-    bool CompareWithBenchmark(const double benchmarkAccuracy, const double benchmarkProfitability);
     
     void CheckAutomaticRetraining(void);
     bool ShouldRetrainBasedOnAccuracy(void);
     bool ShouldRetrainBasedOnProfitability(void);
-    void SetRetrainingThresholds(double minAccuracy, double minProfitability);
     
         void PrintPerformanceReport(void);
-        string GetPerformanceSummary(void);
     
         void PersistMetrics(void);
         void PersistMetricsToCSV(const string filename);
@@ -747,16 +742,6 @@ void CAIPerformanceFeedback::PrintPerformanceReport(void)
     Print("==========================================\n");
 }
 
-string CAIPerformanceFeedback::GetPerformanceSummary(void)
-{
-    if(!m_initialized) return "AI feedback not initialized";
-    
-    return StringFormat("AI: Acc=%.1f%% | Prof=%.4f | Pred=%d | Retrain=%s",
-                       m_currentMetrics.recentAccuracy * 100,
-                       m_currentMetrics.recentProfitability,
-                       m_currentMetrics.totalPredictions,
-                       ShouldRetrain() ? "YES" : "NO");
-}
 
 void CAIPerformanceFeedback::CheckAutomaticRetraining(void)
 {
@@ -835,15 +820,6 @@ bool CAIPerformanceFeedback::ShouldRetrainBasedOnProfitability(void)
     return false;
 }
 
-// Clamped on assignment: accuracy into [0.3,0.9], profitability into [-0.1,0.5]
-void CAIPerformanceFeedback::SetRetrainingThresholds(double minAccuracy, double minProfitability)
-{
-    m_minAccuracyThreshold = MathMax(0.3, MathMin(0.9, minAccuracy));
-    m_minProfitabilityThreshold = MathMax(-0.1, MathMin(0.5, minProfitability));
-    
-    LogFeedback(StringFormat("Retraining thresholds updated: Accuracy=%.2f%%, Profitability=%.4f", 
-                            m_minAccuracyThreshold * 100, m_minProfitabilityThreshold));
-}
 
 bool CAIPerformanceFeedback::PersistRetrainingRequest(const string reason)
 {

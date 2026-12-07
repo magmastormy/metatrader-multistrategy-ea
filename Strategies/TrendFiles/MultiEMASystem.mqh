@@ -85,8 +85,6 @@ public:
     double              GetEMA50(int shift = 0) const { return (shift < 10) ? m_ema50[shift] : 0; }
     double              GetEMA200(int shift = 0) const { return (shift < 10) ? m_ema200[shift] : 0; }
     double              GetADX() const { return m_adx[0]; }
-    double              GetPlusDI() const { return m_plusDI[0]; }
-    double              GetMinusDI() const { return m_minusDI[0]; }
 
     // Crossover detection
     bool                HasGoldenCross8_21();    // 8 crosses above 21

@@ -292,20 +292,7 @@ public:
         return true;
     }
 
-    //--- The scalar below is measured every bar and read by no sizing path: useVolatilityTargeting is never
-    //--- set from any input, so CPositionSizer never registers the modifier. See [SIZING-CHAIN] at init.
-    double GetVolScalar() const { return m_lastSnapshot.volScalar; }
-
-    double GetScaledSize(double baseSize) const
-    {
-        return baseSize * m_lastSnapshot.volScalar;
-    }
-
-    double GetRealizedVol() const   { return m_lastSnapshot.realizedVol; }
-    double GetTargetVol() const     { return m_lastSnapshot.targetVol; }
-    double GetEwmaVol() const       { return m_lastSnapshot.ewmaVol; }
     double GetVolPercentile() const { return m_lastSnapshot.volPercentile; }
-    bool   IsHighVolRegime() const  { return m_lastSnapshot.volRegime; }
 
     SVolTargetSnapshot GetSnapshot() const { return m_lastSnapshot; }
 

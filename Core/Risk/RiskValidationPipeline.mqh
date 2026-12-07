@@ -37,6 +37,7 @@ struct SUnifiedRiskConfig
     int maxPositionsSameBase;
     int maxPositionsTotal;       // Total EA-owned position cap (0 = unchecked)
     int maxPositionsPerSymbol;   // Per-symbol EA-owned position cap (0 = unchecked)
+    int maxFamilyPositions;      // Per-family EA-owned position cap (0 = unchecked; pipeline falls back to legacy defaults when unset)
     double drawdownWarningPercent;
     double drawdownCriticalPercent;
     double dailyLossLimitPercent;
@@ -707,18 +708,22 @@ public:
                     familyPositionCount++;
             }
 
-            int maxFamilyPositions = 3;
-            switch(reqFamily)
+            int maxFamilyPositions = m_config.maxFamilyPositions;
+            if(maxFamilyPositions <= 0)
             {
-                case DERIV_CRASH_BOOM:
-                case DERIV_STEP:
-                case DERIV_JUMP:
-                case DERIV_HYBRID:
-                    maxFamilyPositions = 2;
-                    break;
-                default:
-                    maxFamilyPositions = 3;
-                    break;
+                // unconfigured: keep legacy hard-coded defaults (crash/boom/step/jump/hybrid = 2, other = 3)
+                switch(reqFamily)
+                {
+                    case DERIV_CRASH_BOOM:
+                    case DERIV_STEP:
+                    case DERIV_JUMP:
+                    case DERIV_HYBRID:
+                        maxFamilyPositions = 2;
+                        break;
+                    default:
+                        maxFamilyPositions = 3;
+                        break;
+                }
             }
 
             if(familyPositionCount >= maxFamilyPositions)

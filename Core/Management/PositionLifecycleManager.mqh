@@ -164,15 +164,6 @@ public:
         m_atrActivationMult = atrActivationMult;
     }
 
-    void ConfigurePyramiding(bool enabled, double stepPips, double sizeMultiplier, int maxLayers)
-    {
-        m_pyramid.Configure(enabled, stepPips, sizeMultiplier, maxLayers);
-    }
-
-    void ConfigureDynamicSL(bool enabled, double slATRMultiplier, double tpATRMultiplier, bool volAdjust)
-    {
-        m_volatility.Configure(enabled, slATRMultiplier, tpATRMultiplier, volAdjust);
-    }
 
     void ConfigureLossMinimization(bool adverseMomentumExit, double adverseMomentumATR,
                                    int consecutiveLossLimit, int consecutiveLossCooldown,
@@ -194,8 +185,6 @@ public:
     }
 
     bool IsInitialized() const { return m_initialized; }
-
-    void SetRegimeEngine(CRegimeEngine* engine) { m_regimeEngine = engine; }
 
     //--- Ownership is CMagicRange's window; the old narrow one excluded the asset-class
     //--- offsets orders ship with, so exits below skipped every consensus position.

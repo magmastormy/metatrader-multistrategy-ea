@@ -326,7 +326,6 @@ public:
 // Accessors
     int GetTotalTrades(void) const { return m_totalTrades; }
     int GetSuccessfulTrades(void) const { return m_successfulTrades; }
-    int GetFailedTrades(void) const { return m_failedTrades; }
     int GetLosingTrades(void) const { return m_totalTrades - m_successfulTrades; }
     double GetTotalProfit(void) const { return m_totalProfit; }
     double GetTotalLoss(void) const { return m_totalLoss; }
@@ -340,7 +339,6 @@ public:
     double GetRecoveryFactor(void) const { return m_recoveryFactor; }
     double GetAverageWin(void) const { return m_averageWin; }
     double GetAverageLoss(void) const { return m_averageLoss; }
-    double GetRiskFreeRate(void) const { return m_riskFreeRate; }
     double GetRollingWinRate(void) const { return m_rollingWinRate; }
     double GetRollingSharpe(void) const { return m_rollingSharpe; }
     int GetConsecutiveLosses(void) const { return m_consecutiveLosses; }

@@ -372,18 +372,6 @@ public:
       return m_profiles[ac].className;
    }
 
-   string GetPythonModelFamily(const string symbol)
-   {
-      SAssetProfile profile = GetProfile(symbol);
-      return profile.pythonModelFamily;
-   }
-
-   int GetFeatureSetSize(const string symbol)
-   {
-      SAssetProfile profile = GetProfile(symbol);
-      return profile.featureSetSize;
-   }
-
 
 // Check if symbol is a Deriv synthetic (delegates to Instruments)
    bool IsDerivSymbol(const string symbol)

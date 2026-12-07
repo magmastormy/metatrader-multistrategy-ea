@@ -68,7 +68,6 @@ public:
     bool                CheckRebalance(SImbalance &imb);
     void                CheckForIFVG();
 
-    int                 GetImbalanceCount() const { return m_imbCount; }
     bool                GetImbalance(int index, SImbalance &imb);
     int                 FindActiveImbalanceAtPrice(double price);
     int                 FindBestBullishImbalance();

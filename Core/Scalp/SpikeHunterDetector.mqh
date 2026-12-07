@@ -31,7 +31,6 @@ public:
    void ResetSymbolCount() { m_symbolCount = 0; }
 
    int  GetSymbolCount() const { return m_symbolCount; }
-   int  GetOverrideCount() const { return m_overrides.Count(); }
 
    int FindSymbolIndex(const string symbol) const
    {
@@ -338,9 +337,6 @@ public:
    double   GetCurrentATR(int idx) const           { return m_symbolStates[idx].currentATR; }
    datetime GetLastSpikeTradeTime(int idx) const   { return m_symbolStates[idx].lastSpikeTradeTime; }
    datetime GetLastSpikeTradeAttemptTime(int idx) const { return m_symbolStates[idx].lastSpikeTradeAttemptTime; }
-   bool     IsVelocityTriggered(int idx) const     { return m_symbolStates[idx].velocityTriggered; }
-   bool     IsDirectionTriggered(int idx) const    { return m_symbolStates[idx].directionTriggered; }
-   bool     IsCompressionTriggered(int idx) const  { return m_symbolStates[idx].compressionTriggered; }
 
 // Spike detected â€?record detection time for long-term cooldown
    void MarkSpikeDetected(int idx)

@@ -10,6 +10,24 @@
 #include <Trade/SymbolInfo.mqh>
 #include "../../IndicatorManager.mqh"
 
+// --- Per-cycle ATR cache: within one ManageAllPositions pass, the same symbol's
+// ATR is read up to 4 times (BE buffer, trailing, activation, trailing-stop ATR).
+// Cache it once per symbol per cycle; ResetATRCache() invalidates at cycle start.
+string   g_atrCacheSymbols[];
+double   g_atrCacheValues[];
+int      g_atrCacheCycles[];
+int      g_atrCacheCount = 0;
+int      g_atrCurrentCycle = 0;
+
+void ResetATRCache()
+{
+    g_atrCurrentCycle++;
+    g_atrCacheCount = 0;
+    ArrayResize(g_atrCacheSymbols, 64);
+    ArrayResize(g_atrCacheValues, 64);
+    ArrayResize(g_atrCacheCycles, 64);
+}
+
 // A stop inside 1.5 spreads is noise and brokers often report stops level 0: hence MIN_STOP_SPREAD_MULTIPLIER and MIN_STOP_DISTANCE_POINTS.
 // Lots are sized on the requested stop, so a broker-forced widening past MAX_ACCEPTABLE_STOP_WIDENING_RATIO risks more than was authorised.
 #ifndef MIN_STOP_SPREAD_MULTIPLIER
@@ -35,6 +53,13 @@ public:
 
     static double CalculateATR(const string symbolParam, ENUM_TIMEFRAMES timeframe, int period)
     {
+        // Per-cycle cache: return cached value if this symbol was already resolved this cycle
+        for(int i = 0; i < g_atrCacheCount; i++)
+        {
+            if(g_atrCacheSymbols[i] == symbolParam && g_atrCacheCycles[i] == g_atrCurrentCycle)
+                return g_atrCacheValues[i];
+        }
+
         double atrValues[];
         CIndicatorManager* manager = CIndicatorManager::Instance();
         if(manager == NULL) {
@@ -46,11 +71,22 @@ public:
             return 0.0;
         }
 
+        double result = 0.0;
         if(CopyBuffer(atrHandle, 0, 0, 1, atrValues) > 0)
         {
-            return atrValues[0];
+            result = atrValues[0];
         }
-        return 0.0;
+
+        // Cache for the rest of this cycle
+        if(g_atrCacheCount < 64)
+        {
+            g_atrCacheSymbols[g_atrCacheCount] = symbolParam;
+            g_atrCacheValues[g_atrCacheCount] = result;
+            g_atrCacheCycles[g_atrCacheCount] = g_atrCurrentCycle;
+            g_atrCacheCount++;
+        }
+
+        return result;
     }
 
     static double NormalizePrice(const string symbolName, const double price)
@@ -308,89 +344,7 @@ public:
         return true;
     }
 
-// Round-trip cost in money for volume lots: despite the name it prices the SPREAD only, no exchange-commission term is read here.
-    static double GetRoundTripCommissionCost(const string symbol, const double volume)
-    {
-        // SYMBOL_SPREAD is already in points; money per point per lot = (tickValue / tickSize) * point.
-        double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
-        double tickValue = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
-        double tickSize = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
-
-        double costPrice = GetRoundTripCostPrice(symbol);
-        if(costPrice <= 0.0 || point <= 0.0 || tickValue <= 0.0 || tickSize <= 0.0)
-            return 0.0;
-
-        double moneyPerPoint = (tickValue / tickSize) * point;
-        double costPoints = costPrice / point;
-        return costPoints * moneyPerPoint * volume;
-    }
-
-    static double GetEstimatedSwapCost(const string symbol, const ENUM_ORDER_TYPE orderType,
-                                       const double volume, const int estimatedHoldDays)
-    {
-        if(estimatedHoldDays <= 0) { return 0.0; }
-
-        double swapLong = SymbolInfoDouble(symbol, SYMBOL_SWAP_LONG);
-        double swapShort = SymbolInfoDouble(symbol, SYMBOL_SWAP_SHORT);
-
-        double swapPerLot = (orderType == ORDER_TYPE_BUY) ? swapLong : swapShort;
-
-        // Swap is read here as POINTS per lot per day, not currency - that is what the conversion below assumes.
-        double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
-        double tickValue = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
-        double tickSize = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
-
-        if(point <= 0 || tickValue <= 0 || tickSize <= 0) {
-            return 0.0;
-        }
-
-        double swapPerLotPerDay = (swapPerLot * point / tickSize) * tickValue;
-
-        return swapPerLotPerDay * volume * estimatedHoldDays;
-    }
-
-    static double CalculatePositionRisk(const string symbolParam, const double volume,
-                                        const double stopLossPips)
-    {
-        double tickValue = SymbolInfoDouble(symbolParam, SYMBOL_TRADE_TICK_VALUE);
-        double tickSize = SymbolInfoDouble(symbolParam, SYMBOL_TRADE_TICK_SIZE);
-        double point = SymbolInfoDouble(symbolParam, SYMBOL_POINT);
-
-        if(tickValue <= 0 || tickSize <= 0 || point <= 0) {
-            return 0.0;
-        }
-
-        double stopDistancePrice = stopLossPips * point;
-        double riskPerLot = (stopDistancePrice / tickSize) * tickValue;
-
-        // Returned money already contains the round-trip cost term, so a caller adding the cost again would double-count it.
-        double commissionCost = GetRoundTripCommissionCost(symbolParam, volume);
-        return volume * riskPerLot + commissionCost;
-    }
-
 // Netting accounts only: returns 0.0 under ACCOUNT_MARGIN_MODE_RETAIL_HEDGING, so a caller must not read 0.0 as "flat" without checking the margin mode.
-    static double GetNetPositionVolume(const string symbol, ENUM_POSITION_TYPE type,
-                                       const ENUM_ACCOUNT_MARGIN_MODE accountMarginMode)
-    {
-        if(accountMarginMode == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
-            return 0.0; // Not applicable in hedging mode
-
-        double netVolume = 0.0;
-        for(int i = PositionsTotal() - 1; i >= 0; i--)
-        {
-            ulong ticket = PositionGetTicket(i);
-            if(ticket > 0 && PositionSelectByTicket(ticket))
-            {
-                if(PositionGetString(POSITION_SYMBOL) == symbol)
-                {
-                    ENUM_POSITION_TYPE posType = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
-                    if(posType == type)
-                        netVolume += PositionGetDouble(POSITION_VOLUME);
-                }
-            }
-        }
-        return netVolume;
-    }
 };
 
 #endif // CORE_TRADING_TRADE_MGR_PRICING_MQH

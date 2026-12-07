@@ -227,17 +227,6 @@ public:
       ManageScalpPositions(idx);
    }
 
-// Called by SpikeHunter when a spike is detected
-// Updates lastSpikeTime for spike window calculation
-   void NotifySpikeDetected(const string symbol)
-   {
-      int idx = FindSymbolIndex(symbol);
-      if(idx < 0)
-         return;
-
-      m_symbolStates[idx].lastSpikeTime = TimeCurrent();
-      PrintFormat("[ATR-SCALP] Spike detected for %s â€?updated lastSpikeTime", symbol);
-   }
 
    void SetSpikeInterval(const string symbol, int intervalSec)
    {

@@ -76,7 +76,6 @@ private:
     uint m_slippage;                         // Maximum slippage (in points)
     long m_magicNumber;                      // Magic number for trades (base) -changed from uint to long for 64-bit support
     long m_magicRangeMax;                    // Max magic number for EA ownership range check -changed from uint to long
-    string m_expertName;                     // Expert advisor name
     bool m_useAsyncMode;                     // Use asynchronous order execution
     ENUM_ORDER_TYPE_FILLING m_orderFillMode; // Preferred broker fill policy
     ulong m_pendingExplicitMagic;            // Batch 152 (T-01): absolute magic for the next send (0 = derive base+offset)
@@ -98,15 +97,7 @@ private:
     // Trade tracking and statistics -state owned by CTradeStatsTracker
     CTradeStatsTracker m_tradeStats;
 
-    int m_totalTrades;
-    int m_successfulTrades;
-    uint m_failedTrades;
-    datetime m_lastTradeTime;
-
-    bool m_emergencyStop;                    // Emergency stop flag
     int m_logLevel;                          // Log verbosity: 0=Silent, 1=Critical, 2=Normal, 3=Verbose, 4=Debug
-
-    // ATR value cache to avoid redundant indicator reads per bar
     CATRCache m_atrCache;
 
     // Pending confirmation tracking for non-blocking execution (CTradeMgrConfirmationQueue)
@@ -116,27 +107,12 @@ private:
     CTradeMgrAsyncExecutor m_asyncExecutor;
 
     MqlTradeResult m_lastTradeResult;        // Result of the last trade operation
-    MqlTick m_lastTick;                      // Last tick data for symbol validation
-    datetime m_lastOrderCheckTime;           // Last time orders were checked
     double m_lastRequestedPrice;             // Last market price used for submit
     double m_lastRequestedStopLoss;          // Last SL sent to broker
     double m_lastRequestedTakeProfit;        // Last TP sent to broker
     STradeExecutionReceipt m_lastExecutionReceipt;
     bool m_lastSubmissionAttempted;
 
-
-    struct PendingOrder {
-        ulong ticket;
-        datetime openTime;
-        string symbol;
-        ENUM_ORDER_TYPE type;
-        double volume;
-        double openPrice;
-        double stopLoss;
-        double takeProfit;
-    };
-    PendingOrder m_pendingOrders[100];       // Track pending orders
-    int m_pendingOrderCount;
 
     // State tracking to prevent redundant modifications -owned by CPositionStateTracker
     CPositionStateTracker m_positionStateTracker;
@@ -164,12 +140,11 @@ private:
            return m_accountMarginMode == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING;
         }
 
-            double GetNetPositionVolume(const string symbol, ENUM_POSITION_TYPE type) const { return CTradeMgrPricing::GetNetPositionVolume(symbol, type, m_accountMarginMode); }
 
 // Position state registry -thin forwarders onto CPositionStateTracker.
     void UpdatePositionState(ulong ticket, double sl, double tp) { m_positionStateTracker.UpdatePositionState(ticket, sl, tp); }
 
-    void CleanupPositionStates() { m_positionStateTracker.CleanupPositionStates(); }
+    
 
     bool IsModificationNeeded(ulong ticket, double newSL, double newTP) { return m_positionStateTracker.IsModificationNeeded(ticket, newSL, newTP, m_minModifyIntervalSec); }
 
@@ -180,11 +155,11 @@ private:
 
     void ClearEAOwnedPositions() { m_symbolRegistry.ClearEAOwnedPositions(); }
 
-    int GetEAOwnedPositionCount() const { return m_symbolRegistry.GetEAOwnedPositionCount(); }
+    
 
-    ulong GetEAOwnedPositionTicket(int index) const { return m_symbolRegistry.GetEAOwnedPositionTicket(index); }
+    
 
-    bool DoubleEquals(double a, double b, double epsilon = 0.00001) { return CTradeMgrPricing::DoubleEquals(a, b, epsilon); }
+    
 
     void LogError(const string message, const string symbolParam = "", int errorCode = 0)
     {
@@ -283,15 +258,7 @@ private:
                                 const double approvedRiskPercent,
                                 string &reason);
 
-    bool ConfirmExecutionReceipt(const string symbolName,
-                                 const ENUM_ORDER_TYPE orderType,
-                                 const double requestedVolume,
-                                 const double fallbackPrice,
-                                 const MqlTradeResult &tradeResult)
-    {
-        return CTradeMgrPreflight::ConfirmExecutionReceipt(symbolName, orderType, requestedVolume, fallbackPrice,
-                                                           tradeResult, m_lastExecutionReceipt, m_confirmationQueue);
-    }
+    
 
 public:
     CTradeManager(CPerformanceAnalytics* pPerfAnalytics = NULL,
@@ -318,13 +285,7 @@ public:
         m_dynamicSlippageMaxMultiplier(10),
         m_dynamicSlippageAtrPeriod(14),
         m_baseSlippage(10),
-        m_emergencyStop(false),
         m_logLevel(1),
-        m_pendingOrderCount(0),
-        m_totalTrades(0),
-        m_successfulTrades(0),
-        m_failedTrades(0),
-        m_lastTradeTime(0),
         m_lastRequestedPrice(0.0),
         m_lastRequestedStopLoss(0.0),
         m_lastRequestedTakeProfit(0.0),
@@ -347,7 +308,7 @@ public:
         m_confirmationQueue.Clear();
     }
 
-        bool Initialize(const long magicNumber = 12345, const string expertName = "MultiStrategyEA");
+        bool Initialize(const long magicNumber = 12345);
     
         void Deinit();
     
@@ -578,130 +539,10 @@ public:
     // Check and resolve pending execution confirmations (call from main tick loop)
     void CheckPendingConfirmations() { m_confirmationQueue.CheckPendingConfirmations(); }
 
-    void GetTradeStatistics(int &total, int &successful, int &failed, double &successRate)
-    {
-        m_tradeStats.GetTradeStatistics(total, successful, failed, successRate);
-    }
-
-    void ResetStatistics(void)
-    {
-        m_tradeStats.ResetStatistics();
-        m_totalTrades = 0;
-        m_successfulTrades = 0;
-        m_failedTrades = 0;
-        m_lastTradeTime = 0;
-    }
-
-    void GetExecutionQualityMetrics(int &totalOrders, int &filledOrders, int &partialFills, int &rejectedOrders,
-                                     double &avgSlippagePoints, double &avgLatencyMs, double &fillRate)
-    {
-        m_execQuality.GetExecutionQualityMetrics(totalOrders, filledOrders, partialFills, rejectedOrders,
-                                                 avgSlippagePoints, avgLatencyMs, fillRate);
-    }
-
-    void GetExecutionQualitySummary(string &summary)
-    {
-        m_execQuality.GetExecutionQualitySummary(summary, m_logLevel);
-    }
-
     int GetFilledOrders() const { return m_execQuality.FilledOrders(); }
-
-    void ResetExecutionMetrics()
-    {
-        m_execQuality.ResetExecutionMetrics();
-    }
-
-    void GenerateExecutionQualityReport()
-    {
-        m_execQuality.GenerateExecutionQualityReport(m_logLevel,
-                                                     m_enableDynamicSlippage,
-                                                     m_dynamicSlippageAtrPercent,
-                                                     m_dynamicSlippageMinPoints,
-                                                     m_dynamicSlippageMaxMultiplier,
-                                                     m_slippage);
-    }
-
-    struct SSmartOrderParams {
-        uint recommendedSlippage;
-        ENUM_ORDER_TYPE_FILLING recommendedFillMode;
-        bool shouldTrade;
-        string reason;
-    };
-
-    SSmartOrderParams AnalyzeAndRecommendOrderParams(const string symbol)
-    {
-        SSmartOrderParams params;
-        params.recommendedSlippage = m_baseSlippage;
-        params.recommendedFillMode = m_orderFillMode;
-        params.shouldTrade = true;
-        params.reason = "";
-
-        if(m_execQuality.TotalOrders() < 5)
-        {
-            params.reason = "Insufficient execution history for analysis";
-            return params;
-        }
-
-        double fillRate = (double)m_execQuality.FilledOrders() / m_execQuality.TotalOrders();
-
-        double avgSlippage = 0.0;
-        if(m_execQuality.FilledOrders() > 0)
-        {
-            avgSlippage = m_execQuality.TotalSlippagePoints() / m_execQuality.FilledOrders();
-        }
-
-        double avgLatency = 0.0;
-        if(m_execQuality.FilledOrders() > 0 && m_execQuality.TotalLatencyMs() > 0)
-        {
-            avgLatency = m_execQuality.TotalLatencyMs() / m_execQuality.FilledOrders();
-        }
-
-        long currentSpread = SymbolInfoInteger(symbol, SYMBOL_SPREAD);
-
-
-        if(fillRate < 0.8)
-        {
-            params.recommendedSlippage = (uint)MathMax(m_baseSlippage * 2, avgSlippage * 1.5);
-            params.recommendedFillMode = ORDER_FILLING_FOK;
-            params.reason = StringFormat("Low fill rate (%.1f%%), increasing slippage to %d",
-                                        fillRate * 100, params.recommendedSlippage);
-        }
-        else if(avgSlippage > m_baseSlippage * 2)
-        {
-            params.recommendedSlippage = (uint)(avgSlippage * 1.2);
-            params.reason = StringFormat("High avg slippage (%.1f pts), increasing tolerance to %d",
-                                        avgSlippage, params.recommendedSlippage);
-        }
-        else if(avgLatency > 500)
-        {
-            params.recommendedFillMode = ORDER_FILLING_IOC;
-            params.reason = StringFormat("High latency (%.0f ms), using IOC fill mode", avgLatency);
-        }
-        else if(currentSpread > m_maxEntrySpreadPoints)
-        {
-            params.shouldTrade = false;
-            params.reason = StringFormat("Spread too high (%d pts > %.0f limit)",
-                                        currentSpread, m_maxEntrySpreadPoints);
-        }
-        else if(m_execQuality.FilledOrders() > 0 &&
-                (double)m_execQuality.PartialFills() / m_execQuality.FilledOrders() > 0.2)
-        {
-            params.recommendedFillMode = ORDER_FILLING_FOK;
-            params.reason = "High partial fill rate, using FOK mode";
-        }
-        else
-        {
-            params.reason = "Execution quality acceptable, using standard parameters";
-        }
-
-        return params;
-    }
-
 
 private:
     bool NormalizeAndValidateStops(const string symbol, const ENUM_ORDER_TYPE orderType, const double price, const double tp, double &slOut, double &tpOut, string &errorMsg);
-    bool IsOrderTypeAllowedForSymbol(const string symbolName, const ENUM_ORDER_TYPE orderType, string &reason);
-    double CalculatePositionRisk(const string symbolParam, const double volume, const double stopLossPips);
     double GetCurrentExecutionPrice(const string symbolName, const ENUM_ORDER_TYPE orderType);
     CTrade* GetSymbolTrade(const string symbol);
 public:
@@ -718,25 +559,12 @@ public:
 
     void LogTradeOperation(const string operation, const string symbolName, const ENUM_ORDER_TYPE orderType, const double volume, const bool success, const string details = "");
 
-    bool ShouldMoveToBreakeven(const ulong ticket, const double buffer);
-    bool ShouldUpdateTrailingStop(const ulong ticket, const double distance, const double step);
-
     void UpdateExecutionMetrics(const STradeExecutionReceipt &receipt) { m_execQuality.UpdateExecutionMetrics(receipt); }
-
-    double CalculateSpreadCost(const string symbol, const double volume) { return CTradeSpreadCostModel::CalculateSpreadCost(symbol, volume); }
-
-    ENUM_ORDER_TYPE OrderTypeFromString(const string orderTypeStr) const { return CTradeDescriptor::OrderTypeFromString(orderTypeStr); }
-
-    double GetRoundTripCommissionCost(const string symbol, const double volume);
-    double GetEstimatedSwapCost(const string symbol, const ENUM_ORDER_TYPE orderType,
-                               const double volume, const int estimatedHoldDays);
 };
 
-bool CTradeManager::Initialize(const long magicNumber,
-                              const string expertName)
+bool CTradeManager::Initialize(const long magicNumber)
 {
     m_magicNumber = magicNumber;
-    m_expertName = expertName;
 
     m_trade.SetExpertMagicNumber(m_magicNumber);
     m_trade.SetDeviationInPoints(m_slippage);
@@ -1754,11 +1582,6 @@ double CTradeManager::CalculateTakeProfit(const string symbolParam, const ENUM_O
 }
 
 
-bool CTradeManager::IsOrderTypeAllowedForSymbol(const string symbolName, const ENUM_ORDER_TYPE orderType, string &reason)
-{
-    return CTradeMgrPricing::IsOrderTypeAllowedForSymbol(symbolName, orderType, reason);
-}
-
 double CTradeManager::GetCurrentExecutionPrice(const string symbolName, const ENUM_ORDER_TYPE orderType)
 {
     // m_symbolInfo is passed by reference because CTradeMgrPricing's fallback refreshes it in place.
@@ -1784,77 +1607,6 @@ void CTradeManager::LogTradeOperation(const string operation, const string symbo
         message += " | " + details;
 
     Print("[TRADE-OP] ", message);
-}
-
-bool CTradeManager::ShouldMoveToBreakeven(const ulong ticket, const double buffer)
-{
-    if(!PositionSelectByTicket(ticket))
-        return false;
-
-    double openPrice = m_positionInfo.PriceOpen();
-    double currentPriceValue = (m_positionInfo.PositionType() == POSITION_TYPE_BUY) ?
-                              SymbolInfoDouble(m_positionInfo.Symbol(), SYMBOL_BID) :
-                              SymbolInfoDouble(m_positionInfo.Symbol(), SYMBOL_ASK);
-
-    double point = SymbolInfoDouble(m_positionInfo.Symbol(), SYMBOL_POINT);
-    if(point <= 0.0)
-        point = 0.00001; // Fallback for invalid symbol data
-    double profitPoints = 0.0;
-
-    if(m_positionInfo.PositionType() == POSITION_TYPE_BUY)
-        profitPoints = (currentPriceValue - openPrice) / point;
-    else
-        profitPoints = (openPrice - currentPriceValue) / point;
-
-    return (profitPoints >= buffer * 1.5);
-}
-
-bool CTradeManager::ShouldUpdateTrailingStop(const ulong ticket, const double distance, const double step)
-{
-    if(!PositionSelectByTicket(ticket))
-        return false;
-
-    double currentSL = m_positionInfo.StopLoss();
-    if(currentSL <= 0)
-        return false;
-
-    string localSymbol = m_positionInfo.Symbol();
-    double localCurrentPrice = (m_positionInfo.PositionType() == POSITION_TYPE_BUY) ?
-                         SymbolInfoDouble(localSymbol, SYMBOL_BID) :
-                         SymbolInfoDouble(localSymbol, SYMBOL_ASK);
-
-    double point = SymbolInfoDouble(localSymbol, SYMBOL_POINT);
-    double newSL = 0.0;
-
-    if(m_positionInfo.PositionType() == POSITION_TYPE_BUY)
-    {
-        newSL = localCurrentPrice - (distance * point);
-        return (newSL > currentSL + (step * point));
-    }
-    else
-    {
-        newSL = localCurrentPrice + (distance * point);
-        return (newSL < currentSL - (step * point));
-    }
-}
-
-double CTradeManager::CalculatePositionRisk(const string symbolParam, const double volume,
-                                           const double stopLossPips)
-{
-    return CTradeMgrPricing::CalculatePositionRisk(symbolParam, volume, stopLossPips);
-}
-
-
-double CTradeManager::GetRoundTripCommissionCost(const string symbol, const double volume)
-{
-    return CTradeMgrPricing::GetRoundTripCommissionCost(symbol, volume);
-}
-
-
-double CTradeManager::GetEstimatedSwapCost(const string symbol, const ENUM_ORDER_TYPE orderType,
-                                          const double volume, const int estimatedHoldDays)
-{
-    return CTradeMgrPricing::GetEstimatedSwapCost(symbol, orderType, volume, estimatedHoldDays);
 }
 
 
@@ -1883,12 +1635,6 @@ void CTradeManager::UpdatePerformanceMetrics(const ulong ticket, const double pr
     double netProfit = profit - commission - swap;
     
     m_tradeStats.RecordTrade(isWin, netProfit);
-
-    // Legacy backward-compatibility mirrors -intentionally retained here
-    m_totalTrades = m_tradeStats.TotalTrades();
-    m_successfulTrades = m_tradeStats.SuccessfulTrades();
-    m_failedTrades = m_tradeStats.FailedTrades();
-    m_lastTradeTime = m_tradeStats.LastTradeTime();
 }
 
 
@@ -1924,6 +1670,9 @@ void CTradeManager::ManageAllPositions(const double breakevenBuffer,
                                        const double atrTrailingMult,
                                        const double atrActivationMult)
 {
+    // Invalidate the per-cycle ATR cache so each symbol's ATR is computed once per pass
+    ResetATRCache();
+
     //--- Scan live positions through the ownership authority: the ticket cache only ever reaches positions this
     //--- process opened synchronously, so after a restart or an async fill surviving positions got no breakeven or trailing stop.
     for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -2056,6 +1805,31 @@ bool CTradeManager::SetTrailingStop(const ulong ticket, const double distance, c
             {
                 newStopLoss = maxStopLoss;
             }
+        }
+    }
+
+    // Broker minimum stop distance guard: skip trailing updates whose
+    // proposed stop would be closer than the broker allows. This avoids
+    // repeated TRADE_RETCODE_INVALID_STOPS rejections on synthetic indices
+    // and fast markets where trailing steps are smaller than min stop level.
+    if(newStopLoss > 0)
+    {
+        double minStopDist = GetMinimumStopDistance(symbolName);
+        double modifyCushion = MathMax(point * 2.0, minStopDist * 0.05);
+        double requiredDistance = MathMax(minStopDist + modifyCushion, point * 12.0);
+
+        double bid = SymbolInfoDouble(symbolName, SYMBOL_BID);
+        double ask = SymbolInfoDouble(symbolName, SYMBOL_ASK);
+        double refPrice = currentPriceValue;
+        if(type == POSITION_TYPE_BUY && bid > 0.0) refPrice = bid;
+        else if(type == POSITION_TYPE_SELL && ask > 0.0) refPrice = ask;
+
+        double slDistance = MathAbs(refPrice - newStopLoss);
+        if(slDistance < requiredDistance)
+        {
+            // Stop too close to market - skip this trailing update.
+            // Retried on a future tick when price moves further away.
+            return true;
         }
     }
 

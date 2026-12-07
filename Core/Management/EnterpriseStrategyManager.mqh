@@ -384,7 +384,6 @@ public:
     CTradeManager*        GetTradeManagerConst() const { return m_infra.GetTradeManager(); }
     CPositionSizer*       GetPositionSizerConst() const { return m_infra.GetPositionSizer(); }
     CUnifiedRiskManager*  GetUnifiedRiskManagerConst() const { return m_infra.GetUnifiedRiskManager(); }
-    bool   IsPythonBridgeConnected() const { return (g_pythonBridge != NULL && g_pythonBridge.IsConnected()); }
 
     void SetStrategyRole(int index, int role);
     void SetStrategyCluster(int index, int cluster);
@@ -429,10 +428,6 @@ public:
 
     void Deinit();
 
-    bool UpdateStrategyWeight(const string strategyName, const double newWeight)
-    {
-        return UpdateStrategyWeightByName(strategyName, newWeight);
-    }
     ENUM_MARKET_REGIME GetCurrentMarketRegime() const;
     void RefreshMarketRegime();
     string GetStrategyWeightsJSON() const;

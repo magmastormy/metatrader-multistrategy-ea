@@ -158,9 +158,7 @@ public:
     void RefreshRuntimeState();
     virtual void CheckAndResetDailyLimits();
 
-    void SetPerformanceAnalytics(CPerformanceAnalytics* analytics);
-
-    // Live risk-input updates set the base before applying the selected tier.
+        // Live risk-input updates set the base before applying the selected tier.
     void SetBaseRiskPerTrade(double riskPercent);
     bool UpdateOperatorRiskEnvelope(double &riskPerTrade,
                                     double &dailyRisk,
@@ -214,15 +212,11 @@ public:
     void RegisterExecutedTradeRisk(const SValidationResult &validationResult, const double fillRatio = 1.0);
 
     double GetActiveRiskPerTradePercent() const { return m_adaptiveTuner.GetActiveRiskPerTradePercent(); }
-    double GetMinLotRiskMultiplier() const { return m_config.minLotRiskMultiplier; }
     double GetRecommendedRiskPerTradePercent(const double requestedRiskPercent = 0.0);
     double GetRemainingDailyRiskPercent();
-    double GetRemainingPortfolioRiskPercent();
     double GetReservedVirtualRiskPercent();
     int GetVirtualReservationCount() const;
     SUnifiedRiskSnapshot GetSnapshot();
-    // Throttle pressure written by GetRecommendedRiskPerTradePercent; no consumer of this accessor in this repo.
-    double GetThrottlePressure() const;
     bool HasUnprotectedPositions();
     int GetUnprotectedPositionCount();
     virtual bool IsInitialized() const { return m_initialized; }
@@ -238,8 +232,6 @@ public:
     }
 
     // Trading-day roll hour (0 = server midnight). No caller sets this setter, so the day always rolls at midnight server time, not at the 17:00 forex rollover.
-    void SetTradingDayStartHour(int hour) { m_tradingDayStartHour = MathMax(0, MathMin(23, hour)); }
-    
     // Push-synced: the validation pipeline mirrors this scalar, so both copies stay equal.
     void SetEAMagicNumber(long magic)
     {
@@ -248,7 +240,6 @@ public:
     }
     
     virtual bool CheckDrawdownCircuitBreaker();
-    double GetCurrentDrawdownPercent() const;
     bool IsTradingEnabled() const;
     bool IsEmergencyCloseRequested() const;
     void ResetEmergencyCloseRequested();
@@ -303,14 +294,7 @@ public:
 
     virtual double CalculateTradeRisk(const string symbolParam, const double lotSize, const double stopLossPips) const;
     double CalculateCorrelationRisk(const string symbolParam);
-    double GetPortfolioRiskValue();
-    bool PortfolioAllowsTrade(const string symbolParam, const double lotSize);
-    bool PortfolioCorrelationAllowed(const string symbolParam);
-    bool PortfolioEmergencyActive();
-    bool PortfolioHasUnprotectedPositions();
     virtual bool IsSymbolDataValid(const string symbolParam);
-    double GetSymbolTickValue(const string symbolParam);
-    double GetSymbolPoint(const string symbolParam);
     virtual bool CheckAccountTradingPermissions(void);
     double CalculateSymbolCorrelation(const string symbol1Param, const string symbol2Param);
     double GetMaxCorrelationWithPortfolio(const string symbolParam);
@@ -318,14 +302,8 @@ public:
     bool ParseClusterCodeFromComment(const string comment, string &clusterCode) const;
     virtual double EstimatePositionRiskPercent(const ulong ticket) const;
     virtual void LogValidationResult(const STradeValidationRequest &request, const SValidationResult &result);
-    void WriteAuditLog(const string message);
-    string FormatValidationMessage(const STradeValidationRequest &request, const SValidationResult &result);
     virtual void UpdatePerformanceMetrics(const ulong startTime);
-    double GetCurrentPortfolioRisk();
-
     void ClearOpposingConflictCache(const string symbol);
-    void GetValidationStats(int &total, int &approved, int &rejected, double &approvalRate);
-    void ResetStats(void);
 
 private:
     void UpdateAdaptiveRiskLevel();
@@ -337,13 +315,6 @@ private:
     double CalculateMinLotRiskPercent(const string symbol);
     double ApplyPnlRiskAdjustment(const string symbol, const double rawUsedRisk);
 };
-
-void CUnifiedRiskManager::SetPerformanceAnalytics(CPerformanceAnalytics* analytics)
-{
-    m_performanceAnalytics = analytics;
-    if(analytics != NULL)
-        Print("[RISK-UNIFIED] Performance analytics linked");
-}
 
 void CUnifiedRiskManager::SetBaseRiskPerTrade(double riskPercent)
 {
@@ -646,6 +617,7 @@ CUnifiedRiskManager::CUnifiedRiskManager() :
     m_config.maxPositionsSameBase = 3;
     m_config.maxPositionsTotal = 15;
     m_config.maxPositionsPerSymbol = 5;
+    m_config.maxFamilyPositions = 4;
     m_config.drawdownWarningPercent = 17.5;   // 70% of the 25% max
     m_config.drawdownCriticalPercent = 25.0;  // matches input InpMaxDrawdown
     m_config.dailyLossLimitPercent = 15.0;    // sized for small accounts, where one trade can be ~10%
@@ -716,6 +688,8 @@ bool CUnifiedRiskManager::Initialize(const SUnifiedRiskConfig &config,
         m_config.maxPositionsTotal = 15;
     if(m_config.maxPositionsPerSymbol <= 0)
         m_config.maxPositionsPerSymbol = 5;
+    if(m_config.maxFamilyPositions <= 0)
+        m_config.maxFamilyPositions = 4;
     if(m_config.correlationThreshold <= 0.0 || m_config.correlationThreshold > 1.0)
         m_config.correlationThreshold = 0.7;
     if(m_config.correlationReduceThreshold <= 0.0 || m_config.correlationReduceThreshold > 1.0)
@@ -1145,15 +1119,6 @@ double CUnifiedRiskManager::GetRecommendedRiskPerTradePercent(const double reque
     return ClampRiskPercent(recommended);
 }
 
-double CUnifiedRiskManager::GetRemainingPortfolioRiskPercent()
-{
-    double remaining = m_config.maxPortfolioRiskPercent - (GetCurrentOpenExposureRiskPercent() + GetReservedVirtualRiskPercent());
-    if(remaining < 0.0) {
-        return 0.0;
-    }
-    return remaining;
-}
-
 double CUnifiedRiskManager::GetReservedVirtualRiskPercent()
 {
     return m_virtualPositionBook.GetReservedRiskPercent();
@@ -1162,11 +1127,6 @@ double CUnifiedRiskManager::GetReservedVirtualRiskPercent()
 int CUnifiedRiskManager::GetVirtualReservationCount() const
 {
     return m_virtualPositionBook.GetReservationCount();
-}
-
-double CUnifiedRiskManager::GetThrottlePressure() const
-{
-    return m_adaptiveTuner.GetThrottlePressure();
 }
 
 SUnifiedRiskSnapshot CUnifiedRiskManager::GetSnapshot()
@@ -1320,11 +1280,6 @@ bool CUnifiedRiskManager::CheckDrawdownCircuitBreaker()
                                                                conservative);
     m_adaptiveTuner.SetConservativeMode(conservative);
     return result;
-}
-
-double CUnifiedRiskManager::GetCurrentDrawdownPercent() const
-{
-    return m_circuitBreaker.GetMaxDrawdownFromPeak();
 }
 
 bool CUnifiedRiskManager::IsTradingEnabled() const
@@ -1789,31 +1744,6 @@ void CUnifiedRiskManager::LogValidationResult(const STradeValidationRequest &req
                                           result.message);
 }
 
-double CUnifiedRiskManager::GetPortfolioRiskValue()
-{
-    return m_portfolioRiskManager.GetPortfolioRisk();
-}
-
-bool CUnifiedRiskManager::PortfolioAllowsTrade(const string symbolParam, const double lotSize)
-{
-    return m_portfolioRiskManager.IsTradeAllowed(symbolParam, lotSize);
-}
-
-bool CUnifiedRiskManager::PortfolioCorrelationAllowed(const string symbolParam)
-{
-    return m_tieredCorrelation.PortfolioCorrelationAllowed(symbolParam);
-}
-
-bool CUnifiedRiskManager::PortfolioEmergencyActive()
-{
-    return m_portfolioRiskManager.IsEmergencyMode();
-}
-
-bool CUnifiedRiskManager::PortfolioHasUnprotectedPositions()
-{
-    return m_portfolioRiskManager.HasUnprotectedPositions();
-}
-
 bool CUnifiedRiskManager::IsSymbolDataValid(const string symbolParam)
 {
     if(!SymbolSelect(symbolParam, true))
@@ -1823,16 +1753,6 @@ bool CUnifiedRiskManager::IsSymbolDataValid(const string symbolParam)
     double ask = SymbolInfoDouble(symbolParam, SYMBOL_ASK);
     
     return (bid > 0 && ask > 0);
-}
-
-double CUnifiedRiskManager::GetSymbolTickValue(const string symbolParam)
-{
-    return SymbolInfoDouble(symbolParam, SYMBOL_TRADE_TICK_VALUE);
-}
-
-double CUnifiedRiskManager::GetSymbolPoint(const string symbolParam)
-{
-    return SymbolInfoDouble(symbolParam, SYMBOL_POINT);
 }
 
 bool CUnifiedRiskManager::CheckAccountTradingPermissions(void)
@@ -1857,25 +1777,6 @@ double CUnifiedRiskManager::CalculateSymbolCorrelation(const string symbol1, con
 double CUnifiedRiskManager::GetMaxCorrelationWithPortfolio(const string symbolParam)
 {
     return m_tieredCorrelation.GetMaxCorrelationWithPortfolio(symbolParam);
-}
-
-void CUnifiedRiskManager::WriteAuditLog(const string message)
-{
-    m_validationStats.WriteAuditLog(message);
-}
-
-string CUnifiedRiskManager::FormatValidationMessage(const STradeValidationRequest &request, const SValidationResult &result)
-{
-    return CRiskValidationStats::FormatValidationMessage(request.symbol,
-                                                         request.orderType,
-                                                         request.lotSize,
-                                                         result.approved,
-                                                         request.strategyRole,
-                                                         request.strategyCluster,
-                                                         request.clusterCode,
-                                                         result.riskPercent,
-                                                         result.portfolioRisk,
-                                                         result.correlationRisk);
 }
 
 void CUnifiedRiskManager::UpdatePerformanceMetrics(const ulong startTimeParam)
@@ -1938,24 +1839,10 @@ double CUnifiedRiskManager::EstimatePositionRiskPercent(const ulong ticket) cons
     return (riskAmount / denominator) * 100.0;  // fraction -> 0-100 % scale
 }
 
-double CUnifiedRiskManager::GetCurrentPortfolioRisk()
-{
-    return m_portfolioRiskManager.GetPortfolioRisk();
-}
 
 void CUnifiedRiskManager::ClearOpposingConflictCache(const string symbol)
 {
     m_opposingGuard.ClearOpposingConflictCache(symbol);
-}
-
-void CUnifiedRiskManager::GetValidationStats(int &total, int &approved, int &rejected, double &approvalRate)
-{
-    m_validationStats.GetStats(total, approved, rejected, approvalRate);
-}
-
-void CUnifiedRiskManager::ResetStats(void)
-{
-    m_validationStats.Reset();
 }
 
 #endif // CORE_RISK_UNIFIED_RISK_MANAGER_MQH

@@ -64,16 +64,6 @@ private:
     bool IndicatorsReadyForRead(int minBars);
     void ReleaseIndicators();
     bool UsesAdxTrendModel(const string symbol) const;
-    bool IsValidAdxDomainValue(const double value) const;
-    void RecordAdxFailure(const string symbol,
-                          ENUM_TIMEFRAMES timeframe,
-                          const string reasonTag,
-                          int adxCopyRet,
-                          int plusCopyRet,
-                          int minusCopyRet,
-                          int lastErrorCode,
-                          double rawAdxValue);
-    void MaybeReinitializeAdxHandle(const string symbol, ENUM_TIMEFRAMES timeframe);
     void RecordReadinessFault(const string symbol,
                              ENUM_TIMEFRAMES timeframe,
                              int chartBars,
@@ -88,7 +78,6 @@ private:
                            const string reasonTag,
                            const bool reuseActive,
                            const int stalenessSeconds);
-    int GetReuseWindowSeconds(ENUM_TIMEFRAMES timeframe) const;
     bool TryReuseLastGoodTrend(const string symbol,
                                ENUM_TIMEFRAMES timeframe,
                                const string reasonTag);
@@ -117,31 +106,16 @@ public:
                    int adxPeriod = 14, CSignalDiagnostics* diagnostics = NULL);
 
     bool UpdateTrend(const string symbol, ENUM_TIMEFRAMES timeframe);
-    bool UpdateMTFTrend(const string symbol, ENUM_TIMEFRAMES htf,
-                       ENUM_TIMEFRAMES mtf, ENUM_TIMEFRAMES ltf);
 
     ENUM_TREND_TYPE GetCurrentTrend() const { return m_currentTrend.type; }
-    TrendState GetTrendState() const { return m_currentTrend; }
-    MTFTrendState GetMTFTrendState() const { return m_mtfTrend; }
     double GetTrendStrength() const { return m_currentTrend.strength; }
-    double GetTrendAngle() const { return m_currentTrend.angle; }
-    double GetMomentum() const { return m_currentTrend.momentum; }
     STrendReadinessSnapshot GetReadinessSnapshot() const { return m_readiness.GetSnapshot(); }
     void SetReadinessReuseTtlSeconds(const int seconds) { m_readiness.SetReuseTtlSeconds(seconds); }
 
     bool IsTrendBullish() const;
     bool IsTrendBearish() const;
     bool IsStrongTrend() const;
-    bool IsRanging() const;
-    bool IsTrendAccelerating() const { return m_currentTrend.isAccelerating; }
-    bool IsTrendDecelerating() const { return m_currentTrend.isDecelerating; }
-    bool IsMTFAligned() const { return m_mtfTrend.isAligned; }
-    double GetMTFAlignment() const { return m_mtfTrend.alignment; }
 
-    bool ConfirmTrendContinuation(const string symbol, ENUM_TIMEFRAMES timeframe);
-    bool DetectTrendReversal(const string symbol, ENUM_TIMEFRAMES timeframe);
-
-    TrendState AnalyzeTrend(const string symbol, ENUM_TIMEFRAMES timeframe);
     double CalculateTrendStrength(double &ma_fast[], double &ma_medium[], double &ma_slow[], double adx);
     double CalculateTrendAngle(double &ma[], int period);
 
@@ -379,29 +353,6 @@ bool CTrendEngine::UsesAdxTrendModel(const string symbol) const
     return CTrendAdxHealth::UsesAdxTrendModel(symbol);
 }
 
-bool CTrendEngine::IsValidAdxDomainValue(const double value) const
-{
-    return CTrendAdxHealth::IsValidAdxDomainValue(value);
-}
-
-void CTrendEngine::RecordAdxFailure(const string symbol,
-                                    ENUM_TIMEFRAMES timeframe,
-                                    const string reasonTag,
-                                    int adxCopyRet,
-                                    int plusCopyRet,
-                                    int minusCopyRet,
-                                    int lastErrorCode,
-                                    double rawAdxValue)
-{
-    m_adxHealth.RecordFailure(symbol, timeframe, reasonTag, adxCopyRet, plusCopyRet, minusCopyRet,
-                              lastErrorCode, rawAdxValue, m_handleADX, m_adxPeriod, m_diagnostics);
-}
-
-void CTrendEngine::MaybeReinitializeAdxHandle(const string symbol, ENUM_TIMEFRAMES timeframe)
-{
-    m_adxHealth.MaybeReinitializeHandle(symbol, timeframe, m_handleADX, m_adxPeriod, m_diagnostics);
-}
-
 //--- Forwarder: see CTrendReadiness::RecordFault (reinit escalation kept here
 //--- because it needs the engine-owned indicator lifecycle).
 void CTrendEngine::RecordReadinessFault(const string symbol,
@@ -453,11 +404,6 @@ void CTrendEngine::SetReadinessState(const ENUM_TREND_READINESS_STATE state,
                                      const int stalenessSeconds)
 {
     m_readiness.SetState(state, reasonTag, reuseActive, stalenessSeconds);
-}
-
-int CTrendEngine::GetReuseWindowSeconds(ENUM_TIMEFRAMES timeframe) const
-{
-    return m_readiness.GetReuseWindowSeconds(timeframe);
 }
 
 double CTrendEngine::CalculateAtrFallback(const string symbol,
@@ -687,46 +633,6 @@ bool CTrendEngine::UpdateTrend(const string symbol, ENUM_TIMEFRAMES timeframe)
     return true;
 }
 
-bool CTrendEngine::UpdateMTFTrend(const string symbol, ENUM_TIMEFRAMES htf,
-                                  ENUM_TIMEFRAMES mtf, ENUM_TIMEFRAMES ltf)
-{
-    m_mtfTrend.htf = AnalyzeTrend(symbol, htf);
-    m_mtfTrend.mtf = AnalyzeTrend(symbol, mtf);
-    m_mtfTrend.ltf = AnalyzeTrend(symbol, ltf);
-
-    CTrendMTF::ComputeAlignment(m_mtfTrend);
-
-    if(m_diagnostics != NULL)
-    {
-        string msg = StringFormat("MTF Alignment: %.1f%% | HTF: %s | MTF: %s | LTF: %s",
-                                m_mtfTrend.alignment,
-                                EnumToString(m_mtfTrend.htf.type),
-                                EnumToString(m_mtfTrend.mtf.type),
-                                EnumToString(m_mtfTrend.ltf.type));
-        Print("[TrendEngine] ", msg);
-    }
-
-    return true;
-}
-
-TrendState CTrendEngine::AnalyzeTrend(const string symbol, ENUM_TIMEFRAMES timeframe)
-{
-    TrendState state;
-
-    TrendState savedState = m_currentTrend;
-    STrendReadinessRestorePoint savedReadiness = m_readiness.Capture();
-
-    if(UpdateTrend(symbol, timeframe))
-    {
-        state = m_currentTrend;
-    }
-
-    m_currentTrend = savedState;
-    m_readiness.Restore(savedReadiness);
-
-    return state;
-}
-
 double CTrendEngine::CalculateTrendStrength(double &ma_fast[], double &ma_medium[],
                                            double &ma_slow[], double adx)
 {
@@ -763,45 +669,6 @@ bool CTrendEngine::IsTrendBearish() const
 bool CTrendEngine::IsStrongTrend() const
 {
     return CTrendRegime::IsStrong(m_currentTrend.type);
-}
-
-bool CTrendEngine::IsRanging() const
-{
-    return CTrendRegime::IsRanging(m_currentTrend.type);
-}
-
-bool CTrendEngine::ConfirmTrendContinuation(const string symbol, ENUM_TIMEFRAMES timeframe)
-{
-    if(!UpdateTrend(symbol, timeframe))
-        return false;
-
-    if(m_currentTrend.strength > 50 && !m_currentTrend.isDecelerating)
-    {
-        if((IsTrendBullish() && m_currentTrend.momentum > 0) ||
-           (IsTrendBearish() && m_currentTrend.momentum < 0))
-        {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-bool CTrendEngine::DetectTrendReversal(const string symbol, ENUM_TIMEFRAMES timeframe)
-{
-    if(!UpdateTrend(symbol, timeframe))
-        return false;
-
-    if(m_currentTrend.strength < 40 && m_currentTrend.isDecelerating)
-    {
-        if((IsTrendBullish() && m_currentTrend.momentum < -5) ||
-           (IsTrendBearish() && m_currentTrend.momentum > 5))
-        {
-            return true;
-        }
-    }
-
-    return false;
 }
 
 void CTrendEngine::Reset()

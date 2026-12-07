@@ -464,35 +464,8 @@ public:
         return m_data[idx];
     }
 
-    // Operator override. FROZEN is the only state this may lift early; the next CheckSymbol re-judges
-    // the feed from the quote time, so an override cannot hide a feed that is still dead for long.
-    void SetTradingAllowed(const string symbol, bool allowed)
-    {
-        const int idx = EnsureSymbol(symbol);
-        if(idx < 0) return;
-        m_data[idx].tradingAllowed = allowed;
-        PrintFormat("[SYM-HEALTH] Trading %s for %s", allowed ? "ENABLED" : "DISABLED", symbol);
-        g_structLog.LogInfo("SYM-HEALTH", "Trading " + (allowed ? "ENABLED" : "DISABLED") + " for " + symbol);
-    }
-
     void SetEnabled(bool enabled) { m_enabled = enabled; }
     bool IsEnabled() const { return m_enabled; }
-
-    int GetTotalSymbols() const { return m_totalSymbols; }
-    int GetHealthySymbols() const { return m_healthySymbols; }
-    int GetStaleSymbols() const { return m_staleSymbols; }
-    int GetFrozenSymbols() const { return m_frozenSymbols; }
-    int GetClosedSymbols() const { return m_closedSymbols; }
-
-    void ResetSymbol(const string symbol)
-    {
-        const int idx = FindSymbolIndex(symbol);
-        if(idx < 0) return;
-        m_data[idx] = SSymbolHealth();
-        m_data[idx].symbol = symbol;
-        m_data[idx].firstSeen = TimeCurrent();
-        PrintFormat("[SYM-HEALTH] Reset health for %s", symbol);
-    }
 
     void UpdateThresholds(int staleSec, int frozenSec, double spikeMult)
     {

@@ -228,16 +228,6 @@ public:
         return ArraySize(m_pendingAsyncTrades);
     }
 
-    int GetQuarantineCount() const
-    {
-        return ArraySize(m_quarantineTrades);
-    }
-
-    int GetUnresolvedAsyncRequestCount() const
-    {
-        return ArraySize(m_pendingAsyncTrades) + ArraySize(m_quarantineTrades);
-    }
-
     int GetAsyncRecoverySnapshot(SAsyncTradeRequest &requests[], bool &replayComplete) const
     {
         int pendingCount = ArraySize(m_pendingAsyncTrades);
@@ -263,13 +253,6 @@ public:
         if(index < 0 || index >= ArraySize(m_pendingAsyncTrades))
             return 0;
         return m_pendingAsyncTrades[index].ticket;
-    }
-
-    ulong GetQuarantineTicket(int index) const
-    {
-        if(index < 0 || index >= ArraySize(m_quarantineTrades))
-            return 0;
-        return m_quarantineTrades[index].ticket;
     }
 
     bool RememberIdempotencyKey(const string key)

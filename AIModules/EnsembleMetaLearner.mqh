@@ -65,11 +65,6 @@ public:
         m_updateCounter = 0;
     }
     
-    void SetLearningEnabled(const bool enabled)
-    {
-        m_learningEnabled = enabled;
-    }
-    
     void SetLearningRate(const double rate)
     {
         m_learningRate = MathMax(0.001, MathMin(0.1, rate));
@@ -163,13 +158,6 @@ public:
                 best = i;
         }
         return best;
-    }
-
-    double Prob(const int state) const
-    {
-        if(state < 0 || state >= HMM_STATES)
-            return 0.0;
-        return m_pi[state];
     }
 
     bool Changed()
@@ -583,20 +571,6 @@ public:
         return true;
     }
 
-    bool TrainEnsemble(const double &marketData[], const int seqLen, const int targetClass)
-    {
-        bool anySuccess = false;
-        for(int i = 0; i < m_models.Total(); i++)
-        {
-            CTransformerBrain* model = (CTransformerBrain*)m_models.At(i);
-            double loss = 0.0;
-            if(model != NULL && TrainModel(model, marketData, seqLen, targetClass, loss))
-                anySuccess = true;
-        }
-        UpdateModelWeights(m_lastDetectedRegime);
-        return anySuccess;
-    }
-
     void UpdateModelWeights(const ENUM_MARKET_REGIME regime)
     {
         EnsureModelArrays();
@@ -615,39 +589,6 @@ public:
             sum = 1.0;
         for(int i = 0; i < total; i++)
             m_modelWeights[i] /= sum;
-    }
-
-    void UpdateModelPerformance(const int modelIndex, const double result)
-    {
-        if(modelIndex < 0 || modelIndex >= m_models.Total())
-            return;
-
-        double emaAlpha = 0.10;
-        double win = (result > 0.0) ? 1.0 : 0.0;
-        m_modelRecentAccuracy[modelIndex] =
-            (emaAlpha * win) + ((1.0 - emaAlpha) * m_modelRecentAccuracy[modelIndex]);
-        m_modelPerformanceHistory[modelIndex] =
-            (0.15 * ClampValue(0.5 + result, 0.0, 1.0)) + (0.85 * m_modelPerformanceHistory[modelIndex]);
-
-        int slot = m_modelRollHead[modelIndex] % ENSEMBLE_ROLLING_WINDOW;
-        m_modelRollResults[modelIndex][slot] = result;
-        m_modelRollHead[modelIndex]++;
-        if(m_modelRollCount[modelIndex] < ENSEMBLE_ROLLING_WINDOW)
-            m_modelRollCount[modelIndex]++;
-        RecomputeRollingStats(modelIndex);
-
-        // Track per-regime performance
-        int regime = (int)m_lastDetectedRegime;
-        if(regime >= 0 && regime < REGIME_PERF_REGS && modelIndex < REGIME_PERF_MODELS)
-        {
-            int base = modelIndex * REGIME_PERF_REGS * REGIME_PERF_WINDOW + regime * REGIME_PERF_WINDOW;
-            int rSlot = m_regimePerfHead[modelIndex] % REGIME_PERF_WINDOW;
-            m_regimePerfBuf[base + rSlot] = result;
-            m_regimePerfHead[modelIndex]++;
-            int cntIdx = modelIndex * REGIME_PERF_REGS + regime;
-            if(m_regimePerfCount[cntIdx] < REGIME_PERF_WINDOW)
-                m_regimePerfCount[cntIdx]++;
-        }
     }
 
     // Compute adaptive regime multiplier from per-regime performance history
@@ -701,35 +642,9 @@ public:
         return MathMax(0.05, (performance * 0.40 + accuracy * 0.30 + winRate * 0.30) * regimeMultiplier * momentumBoost);
     }
 
-    double EvaluateModelPerformance(CTransformerBrain* model, const double &testData[])
-    {
-        if(model == NULL)
-            return 0.0;
-        double predictions[];
-        if(!model.GetPredictions(testData, predictions) || ArraySize(predictions) != 3)
-            return 0.0;
-        return MathMax(predictions[1], predictions[2]);
-    }
-
     int GetActiveModelCount() const
     {
         return m_models.Total();
-    }
-
-    void DeactivateUnderperformingModels(const double threshold = 0.3)
-    {
-        for(int i = 0; i < ArraySize(m_modelWeights); i++)
-        {
-            if(m_modelRecentAccuracy[i] < threshold)
-                m_modelWeights[i] = MathMax(0.01, m_modelWeights[i] * 0.5);
-        }
-    }
-
-    bool TrainModel(CTransformerBrain* model, const double &data[], const int seqLen, const int targetClass, double &loss)
-    {
-        if(model == NULL)
-            return false;
-        return model.TrainStep(data, targetClass, loss);
     }
 
     ENUM_MARKET_REGIME DetectMarketRegime(const double &marketData[])
@@ -773,16 +688,6 @@ public:
         m_lastDetectedRegime = m_hmm.ToEnum();
     }
 
-    void SetSymbol(const string &symbol)
-    {
-        m_symbol = symbol;
-    }
-
-    void SetUseSharedTransformer(const bool useShared)
-    {
-        m_usesSharedTransformer = useShared;
-    }
-
     bool Initialize(const string &symbol, const bool useSharedTransformer = true)
     {
         m_symbol = symbol;
@@ -792,51 +697,6 @@ public:
         return true;
     }
 
-    bool UpdateEnsemblePerformance(const double tradeResult)
-    {
-        EnsureModelArrays();
-        if(m_models.Total() <= 0)
-            return false;
-
-        double direction = 0.0;
-        if(tradeResult > 0.0)
-            direction = 1.0;
-        else if(tradeResult < 0.0)
-            direction = -1.0;
-
-        for(int i = 0; i < m_models.Total(); i++)
-        {
-            double signedResult = 0.0;
-            if(direction != 0.0 && m_lastModelSignal[i] != 0)
-            {
-                signedResult = ((double)m_lastModelSignal[i] == direction) ?
-                               MathAbs(tradeResult) : -MathAbs(tradeResult);
-            }
-            UpdateModelPerformance(i, signedResult);
-        }
-
-        m_resolvedTradeCount++;
-        if((m_resolvedTradeCount % AI_KELLY_UPDATE_INTERVAL) == 0)
-            UpdateKellyWeights();
-
-        if(m_usesSharedTransformer && m_symbol != "")
-            g_universalTransformerService.UpdateSymbolPerformance(m_symbol, tradeResult > 0.0 ? 1.0 : 0.0);
-        return true;
-    }
-
-    void GetEnsembleStatus(string &status)
-    {
-        status = StringFormat("[ENSEMBLE] models=%d | conf=%.3f | regime=%s | symbol=%s",
-                              m_models.Total(),
-                              m_lastConfidence,
-                              EnumToString(m_lastDetectedRegime),
-                              m_symbol);
-    }
-
-    bool ProcessWithSharedTransformer(const double &marketData[], double &ensembleBuySignal, double &ensembleSellSignal, double &confidence)
-    {
-        return ProcessMarketData(marketData, ensembleBuySignal, ensembleSellSignal, confidence);
-    }
 
     CTransformerBrain* CreateShortTermModel()
     {
@@ -887,11 +747,6 @@ public:
         return m_lastConfidence;
     }
 
-    void GetRegimeProbabilities(double &out[])
-    {
-        m_hmm.GetProbabilities(out);
-    }
-    
     double GetUncertainty() const
     {
         return 0.5;  // Default uncertainty

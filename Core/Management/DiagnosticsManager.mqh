@@ -217,7 +217,6 @@ void UpdateCounters(ulong scans, ulong noSignal, ulong validatorReject,
 
         bool ShouldLogNormal() const { return m_verbosity >= VERBOSITY_NORMAL; }
         bool ShouldLogVerbose() const { return m_verbosity >= VERBOSITY_VERBOSE; }
-        bool ShouldLogDebug() const { return m_verbosity >= VERBOSITY_DEBUG; }
 
 // Heartbeat driver: emits at most once per m_heartbeatIntervalSec
         void EmitHeartbeat()

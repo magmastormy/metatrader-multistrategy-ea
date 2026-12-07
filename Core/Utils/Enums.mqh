@@ -79,6 +79,7 @@ enum ENUM_STRATEGY_TYPE
 // Maps array indices 0-20 to strategies - single source of truth
 enum ENUM_STRATEGY_INDEX
 {
+    SI_NONE = -1,
     SI_MOMENTUM = 0,
     SI_TREND = 1,
     SI_DAILY_LEVEL_BREAKOUT = 2,
@@ -237,34 +238,6 @@ enum ENUM_RISK_TIER
 #define MIN_LOT_SIZE 0.01               // Minimum lot size
 #define MAX_SPREAD_POINTS 50            // Maximum spread in points
 #define DEFAULT_SLIPPAGE 3              // Default slippage in points
-
-// Risk Percent Scale Conversion Helpers (Blueprint Section 10.4)
-// Convention: All risk parameters use 0-100 scale (e.g., 1.5 = 1.5%)
-// Internal calculations divide by 100 when fraction is needed.
-
-// Convert risk percent (0-100 scale) to fraction (0-1 scale)
-double RiskPercentToFraction(double riskPercent)
-{
-    return MathMax(0.0, riskPercent) / 100.0;
-}
-
-// Convert fraction (0-1 scale) to risk percent (0-100 scale)
-double FractionToRiskPercent(double fraction)
-{
-    return fraction * 100.0;
-}
-
-// Validate that a risk percent value is in the expected 0-100 scale
-bool IsValidRiskPercent(double riskPercent)
-{
-    return (riskPercent >= 0.0 && riskPercent <= 100.0);
-}
-
-// Clamp risk percent to safe range [0.01, 50.0]
-double ClampRiskPercentGlobal(double riskPercent)
-{
-    return MathMax(0.01, MathMin(riskPercent, 50.0));
-}
 
 // Risk Management Constants
 #define MIN_ACCOUNT_BALANCE 1.0         // Minimum account balance (lowered for micro-account testing)

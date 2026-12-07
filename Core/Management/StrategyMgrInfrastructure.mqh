@@ -88,7 +88,6 @@ public:
     string          GetManagedSymbol() const            { return m_symbol; }
     ENUM_TIMEFRAMES GetBaseTimeframe() const            { return m_baseTimeframe; }
     bool            IsManagerInitialized() const        { return m_initialized; }
-    bool            IsPipelineEnabled() const           { return m_usePipeline; }
 };
 
 CStrategyMgrInfrastructure::CStrategyMgrInfrastructure() :

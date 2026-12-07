@@ -61,13 +61,6 @@ public:
         m_maxRestoreAttempts      = MathMax(1, maxRestoreAttempts);
     }
 
-// Set context-aware escalation parameters
-    void SetEscalationContext(double maxPositionSizeLots, double maxDrawdownPct, double volatilityATRThreshold)
-    {
-        m_maxPositionSizeForEscalation = MathMax(0.01, maxPositionSizeLots);
-        m_maxDrawdownForEscalation = MathMax(0.0, maxDrawdownPct);
-        m_volatilityThreshold = MathMax(0.0, volatilityATRThreshold);
-    }
 
 // Check if a magic number falls within this EA's ownership range
 // resolves through CMagicRange, the single authority.

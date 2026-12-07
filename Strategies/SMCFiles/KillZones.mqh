@@ -72,7 +72,6 @@ public:
 
     // Configuration
     void            EnableSession(ENUM_KILL_ZONE zone, bool enable);
-    void            SetBrokerGMTOffset(int offset) { m_brokerGMTOffset = offset; }
 
     // Core methods
     bool            IsInKillZone();

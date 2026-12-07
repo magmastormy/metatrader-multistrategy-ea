@@ -220,16 +220,6 @@ public:
         m_temperature = 1.0;
     }
 
-    void PushFeatures(const double &features[], const int size)
-    {
-        int slot = m_head % ONNX_SEQ_LEN;
-        for(int f = 0; f < ONNX_FEAT_DIM; f++)
-            m_featureBuf[slot][f] = (f < size) ? (float)features[f] : 0.0f;
-        m_head++;
-        if(m_head >= ONNX_SEQ_LEN)
-            m_full = true;
-    }
-
     void SetSequence(const double &sequence[], const int size)
     {
         m_full = false;
@@ -272,12 +262,6 @@ public:
     void SetTemperature(const double temperature) { m_temperature = MathMax(0.1, MathMin(5.0, temperature)); }
     bool IsReady() const { return m_loaded && m_full; }
     bool IsLoaded() const { return m_loaded; }
-    void GetProbs(float &out[]) const
-    {
-        ArrayResize(out, ONNX_N_CLASSES);
-        for(int i = 0; i < ONNX_N_CLASSES; i++)
-            out[i] = m_probs[i];
-    }
 
     // [REMOVED 2026-08-14] Shadow-model hot-swap / auto-promotion logic removed.
     // Operation is Live-only: the active ONNX model is loaded once at Init and

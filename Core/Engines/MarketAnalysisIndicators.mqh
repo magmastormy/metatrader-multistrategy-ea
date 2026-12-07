@@ -82,7 +82,6 @@ public:
 
     string          Symbol()          const { return m_symbol; }
     ENUM_TIMEFRAMES Timeframe()       const { return m_period; }
-    bool            IndicatorsReady() const { return m_indicatorsReady; }
 
     int AdxHandle()   const { return m_adxHandle; }
     int AtrHandle()   const { return m_atrHandle; }

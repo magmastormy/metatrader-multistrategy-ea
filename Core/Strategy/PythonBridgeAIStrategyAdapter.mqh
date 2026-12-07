@@ -532,12 +532,6 @@ public:
 
     // Set Python Bridge reference
     void SetPythonBridge(CPythonBridge* bridge) { m_pythonBridge = bridge; }
-
-    // Set family ID for family-aware predictions
-    void SetFamilyId(int familyId) { m_familyId = familyId; }
-
-    // Set prediction mode (ensemble, doubleadapt, maml_ppo, family)
-    void SetPredictionMode(const string mode) { m_predictionMode = mode; }
 };
 
 #endif // CORE_STRATEGY_PYTHON_BRIDGE_AI_STRATEGY_ADAPTER_MQH

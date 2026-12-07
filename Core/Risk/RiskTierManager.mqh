@@ -356,29 +356,6 @@ private:
                     effectivePortfolio, inputPortfolioFloor, appliedRisk.maxPortfolioRiskPercent);
     }
 
-// Apply tier parameters to CPositionSizer
-// Blueprint 10.4: riskPercent uses 0-100 scale
-// Input ceiling: tier sizing may lower the configured risk, but never exceed it.
-    void ApplyToPositionSizer(CPositionSizer &sizer, double inputRiskCeiling = 0.0)
-    {
-        SPositionSizingParams params = sizer.GetParameters();
-        double effectiveRisk = m_config.riskPerTradePct;
-        if(inputRiskCeiling > 0.0)
-            effectiveRisk = MathMin(effectiveRisk, inputRiskCeiling);
-
-        params.riskPercent = effectiveRisk;  // Blueprint 10.4: 0-100 scale
-
-        if(!sizer.SetParameters(params))
-        {
-            Print("[RISK-TIER] ERROR: Failed to apply tier risk percent to PositionSizer");
-        }
-        else
-        {
-            PrintFormat("[RISK-TIER] PositionSizer | requestedRisk=%.2f%% | effectiveRisk=%.2f%% | inputCeiling=%.2f%%",
-                        m_config.riskPerTradePct, effectiveRisk, inputRiskCeiling);
-        }
-    }
-
 // Apply breakeven/trailing from tier to CTradeManager
 // Store tier params as static defaults for callers
     void ApplyToTradeManager(CTradeManager &tradeMgr)
@@ -394,23 +371,11 @@ private:
 // Get tier-appropriate trailing distance
     double GetTrailingDistancePts() const { return m_config.trailingDistancePts; }
 
-// Get tier-appropriate max positions
-    int GetMaxPositions() const { return m_config.maxPositions; }
-
 // Get tier-appropriate min confidence
     double GetMinConfidence() const { return m_config.minConfidence; }
 
-// Get tier-appropriate min voters
-    int GetMinVoters() const { return m_config.minVoters; }
-
-// Get tier-appropriate max spread/ATR ratio
-    double GetMaxSpreadATRRatio() const { return m_config.maxSpreadATRRatio; }
-
 // Get tier-appropriate scalp budget
     double GetScalpBudgetPct() const { return m_config.scalpBudgetPct; }
-
-// Get cluster allocation config for current tier
-        SClusterAllocation GetClusterAllocation() const { return m_config.clusterAllocation; }
 
 // Validate cluster allocation sums to 100%
 // Ensure cluster allocation percentages sum to 100%

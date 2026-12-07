@@ -70,8 +70,6 @@ public:
                    bool useATR = true, CSignalDiagnostics* diagnostics = NULL);
 
     bool DetectSwingPoints(const string symbol, ENUM_TIMEFRAMES timeframe);
-    ENUM_STRUCTURE_TYPE GetCurrentStructure() const { return m_state.currentStructure; }
-    MarketStructureState GetStructureState() const { return m_state; }
 
     bool HasBullishBOS(int lookback = 3);
     bool HasBearishBOS(int lookback = 3);

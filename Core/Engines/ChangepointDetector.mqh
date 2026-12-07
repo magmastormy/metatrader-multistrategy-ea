@@ -345,35 +345,7 @@ public:
         return true;
     }
 
-    double GetHazardRate() const     { return m_lastSnapshot.hazardRate; }
-    double GetRunLength() const      { return m_lastSnapshot.runLength; }
-    bool   IsChangeDetected() const  { return m_lastSnapshot.changeDetected; }
     double GetConfidence() const     { return m_lastSnapshot.confidence; }
-    int    GetBarsSinceChange() const { return m_lastSnapshot.barsSinceChange; }
-
-    bool ShouldPauseTrading() const
-    {
-        // Pause for 3 bars after a changepoint to let indicators recalibrate
-        return m_barsSinceChange < 3 && m_lastChangeTime > 0;
-    }
-
-    bool ShouldWidenStops() const
-    {
-        // Widen stops when hazard is elevated or recently changed
-        return m_lastSnapshot.hazardRate > m_hazardThreshold * 0.5 || m_barsSinceChange < 5;
-    }
-
-    //--- Get stop widening factor (1.0 = normal, 1.5-2.0 = wider)
-    double GetStopWideningFactor() const
-    {
-        if(m_barsSinceChange < 2)
-            return 2.0;       // Very recently changed — double the stop
-        if(m_barsSinceChange < 5)
-            return 1.5;       // Recently changed — 50% wider
-        if(m_lastSnapshot.hazardRate > m_hazardThreshold * 0.5)
-            return 1.25;      // Elevated hazard — 25% wider
-        return 1.0;           // Stable regime — normal stops
-    }
 
     SChangepointSnapshot GetSnapshot() const { return m_lastSnapshot; }
 

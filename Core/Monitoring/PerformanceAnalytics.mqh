@@ -67,8 +67,6 @@ public:
     // Real-time monitoring (NEW)
     void UpdateRealTimeMetrics(void);
     void CheckPerformanceTriggers(void);
-    bool ShouldReduceRisk(void) const { return m_triggers.NeedsRiskReduction(); }
-    bool ShouldAdjustParameters(void) const { return m_triggers.NeedsParameterAdjustment(); }
 
     // Calculate performance metrics
     void CalculateMetrics(void);
@@ -91,16 +89,13 @@ public:
     // Anti-Martingale momentum scaling
     double CalculateMomentumScale(void);
 
-    // Risk assessment
-    bool IsPerformanceAcceptable(void);
     ENUM_RISK_LEVEL GetCurrentRiskLevel(void);
 
-    void SetRiskFreeRate(double rate) { m_stats.SetRiskFreeRate(rate); }
+    // Forwarded risk-trigger accessors (RiskAdaptiveTuner calls with 0 args)
+    double GetRecommendedRiskReduction(void) { return m_triggers.GetRecommendedRiskReduction(m_stats, m_equity.GetCurrentDrawdown()); }
+    bool ShouldEnableConservativeMode(void)  { return m_triggers.ShouldEnableConservativeMode(m_stats, m_equity.GetCurrentDrawdown()); }
 
-    // Parameter adjustment recommendations (NEW)
-    double GetRecommendedRiskReduction(void);
-    double GetRecommendedConfidenceThreshold(void);
-    bool ShouldEnableConservativeMode(void);
+    void SetRiskFreeRate(double rate) { m_stats.SetRiskFreeRate(rate); }
 
     void PrintPerformanceReport(void);
     void PrintRealTimeDashboard(void);
@@ -211,14 +206,6 @@ SPerformanceMetrics CPerformanceAnalytics::GetPerformanceMetrics(void)
     return CPerfAnalyticsReport::BuildPerformanceMetrics(m_stats, m_equity);
 }
 
-bool CPerformanceAnalytics::IsPerformanceAcceptable(void)
-{
-    if(!m_initialized)
-        return true; // Not enough data
-
-    return m_triggers.IsPerformanceAcceptable(m_stats, m_equity.GetMaxDrawdown());
-}
-
 ENUM_RISK_LEVEL CPerformanceAnalytics::GetCurrentRiskLevel(void)
 {
     if(!m_initialized)
@@ -316,23 +303,6 @@ void CPerformanceAnalytics::CheckPerformanceTriggers(void)
     if(!m_initialized) return;
 
     m_triggers.CheckPerformanceTriggers(m_stats, m_equity.GetCurrentDrawdown());
-}
-
-double CPerformanceAnalytics::GetRecommendedRiskReduction(void)
-{
-    return m_triggers.GetRecommendedRiskReduction(m_stats, m_equity.GetCurrentDrawdown());
-}
-
-double CPerformanceAnalytics::GetRecommendedConfidenceThreshold(void)
-{
-    return m_triggers.GetRecommendedConfidenceThreshold(m_stats);
-}
-
-bool CPerformanceAnalytics::ShouldEnableConservativeMode(void)
-{
-    if(!m_initialized) return false;
-
-    return m_triggers.ShouldEnableConservativeMode(m_stats, m_equity.GetCurrentDrawdown());
 }
 
 void CPerformanceAnalytics::PrintRealTimeDashboard(void)

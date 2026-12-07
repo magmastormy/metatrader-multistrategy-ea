@@ -74,12 +74,6 @@ private:
                 if(CheckPointer(volatilityEngine) == POINTER_DYNAMIC) { delete volatilityEngine; volatilityEngine = NULL; }
                 if(CheckPointer(regimeEngine) == POINTER_DYNAMIC) { delete regimeEngine; regimeEngine = NULL; }
             }
-
-            bool HasAnyEngine() const
-            {
-                return (hurst != NULL) || (ou != NULL) || (ofi != NULL) || (vpin != NULL) || (kalman != NULL) || (cpd != NULL) || (fourState != NULL) || (volTarget != NULL) || (liquiditySweep != NULL) || (rangeComp != NULL)
-                       || (trendEngine != NULL) || (structureEngine != NULL) || (liquidityEngine != NULL) || (volatilityEngine != NULL) || (regimeEngine != NULL);
-            }
         };
 
     SEngineSlot m_slots[];
@@ -116,12 +110,6 @@ private:
     }
 
     // --- Engines ---
-    CHurstEngine* GetHurst(const string symbol, bool createIfMissing = true)
-    {
-        int idx = GetSlotIndex(symbol, createIfMissing);
-        return (idx >= 0) ? m_slots[idx].hurst : NULL;
-    }
-
     COrnsteinUhlenbeckEngine* GetOU(const string symbol, bool createIfMissing = true)
     {
         int idx = GetSlotIndex(symbol, createIfMissing);
@@ -140,43 +128,7 @@ private:
         return (idx >= 0) ? m_slots[idx].vpin : NULL;
     }
 
-    // --- Engines ---
-    CKalmanMeanReversion* GetKalman(const string symbol, bool createIfMissing = true)
-    {
-        int idx = GetSlotIndex(symbol, createIfMissing);
-        return (idx >= 0) ? m_slots[idx].kalman : NULL;
-    }
 
-    CChangepointDetector* GetCPD(const string symbol, bool createIfMissing = true)
-    {
-        int idx = GetSlotIndex(symbol, createIfMissing);
-        return (idx >= 0) ? m_slots[idx].cpd : NULL;
-    }
-
-    CFourStateRegimeDetector* GetFourState(const string symbol, bool createIfMissing = true)
-    {
-        int idx = GetSlotIndex(symbol, createIfMissing);
-        return (idx >= 0) ? m_slots[idx].fourState : NULL;
-    }
-
-    CVolatilityTargeting* GetVolTarget(const string symbol, bool createIfMissing = true)
-    {
-        int idx = GetSlotIndex(symbol, createIfMissing);
-        return (idx >= 0) ? m_slots[idx].volTarget : NULL;
-    }
-
-    // --- Strategies ---
-        CLiquiditySweepStrategy* GetLiquiditySweep(const string symbol, bool createIfMissing = true)
-        {
-            int idx = GetSlotIndex(symbol, createIfMissing);
-            return (idx >= 0) ? m_slots[idx].liquiditySweep : NULL;
-        }
-
-        CRangeCompressionBreakout* GetRangeComp(const string symbol, bool createIfMissing = true)
-        {
-            int idx = GetSlotIndex(symbol, createIfMissing);
-            return (idx >= 0) ? m_slots[idx].rangeComp : NULL;
-        }
 
         // --- Pipeline Engines ---
                 CTrendEngine* GetTrend(const string symbol, bool createIfMissing = true)

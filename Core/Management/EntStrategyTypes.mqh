@@ -59,20 +59,6 @@ string StrategyClusterToString(const ENUM_STRATEGY_CLUSTER cluster)
     }
 }
 
-string StrategyClusterShortCode(const ENUM_STRATEGY_CLUSTER cluster)
-{
-    switch(cluster)
-    {
-        case TREND_CLUSTER: return "T";
-        case MEAN_REVERSION_CLUSTER: return "R";
-        case STRUCTURE_CLUSTER: return "S";
-        case SCALP_CLUSTER: return "X";
-        case STRATEGY_CLUSTER_NONE:
-        default:
-            return "N";
-    }
-}
-
 string TradeSignalToString(const ENUM_TRADE_SIGNAL signal)
 {
     switch(signal)
@@ -82,29 +68,6 @@ string TradeSignalToString(const ENUM_TRADE_SIGNAL signal)
         case TRADE_SIGNAL_NONE: return "NONE";
         default: return "UNKNOWN";
     }
-}
-
-bool IsInfrastructureNoSignalReasonTag(const string reasonTag)
-{
-    if(reasonTag == "")
-        return false;
-
-    return (StringFind(reasonTag, "_WARMING_UP") >= 0 ||
-            StringFind(reasonTag, "_UNAVAILABLE") >= 0 ||
-            StringFind(reasonTag, "_DISABLED_OR_UNAVAILABLE") >= 0 ||
-            StringFind(reasonTag, "_DISABLED_OR_UNINIT") >= 0 ||
-            StringFind(reasonTag, "_INVALID_HANDLES") >= 0 ||
-            StringFind(reasonTag, "_INIT_FAILED") >= 0 ||
-            StringFind(reasonTag, "_FEATURES_UNAVAILABLE") >= 0 ||
-            StringFind(reasonTag, "_SCALER_APPLY_FAILED") >= 0 ||
-            StringFind(reasonTag, "_INFERENCE_FAILED") >= 0 ||
-            StringFind(reasonTag, "_MODEL_UNAVAILABLE") >= 0);
-}
-
-// Clamp value to [0.0, 1.0] range
-inline double ClampUnitValue(const double value)
-{
-    return MathMax(0.0, MathMin(1.0, value));
 }
 
 #endif // ENT_STRATEGY_TYPES_MQH

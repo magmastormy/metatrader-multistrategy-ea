@@ -100,12 +100,7 @@ public:
         m_lastOnnxInitAttempt = 0;
     }
 
-    bool     IsDisabled()      const { return m_onnxSessionDisabled; }
     void     MarkDisabled()          { m_onnxSessionDisabled = true; }
-    int      GetRetryCount()   const { return m_onnxInitRetryCount; }
-    void     SetRetryCount(const int count) { m_onnxInitRetryCount = (count < 0 ? 0 : count); }
-    datetime GetLastAttempt()  const { return m_lastOnnxInitAttempt; }
-    void     SetLastAttempt(const datetime stamp) { m_lastOnnxInitAttempt = stamp; }
 
     int      GetDisableThreshold() const { return (int)ONNX_INIT_DISABLE_THRESHOLD; }
     int      GetBackoffCapMinutes() const { return (int)ONNX_INIT_BACKOFF_CAP_MINUTES; }

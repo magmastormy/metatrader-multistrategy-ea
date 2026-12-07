@@ -63,7 +63,6 @@ public:
     bool   IsTradeAllowed(string symbol, double lotSize, double stopLossPoints = 0.0);
     bool   CheckCorrelationLimits(string symbol);
     bool   IsEmergencyMode() const { return m_emergencyMode; }
-    void   SetEmergencyMode(bool state) { m_emergencyMode = state; }
     void   SetMaxPortfolioRisk(double maxRiskPercent) { m_maxPortfolioRisk = maxRiskPercent; }
     bool   HasUnprotectedPositions() const { return m_missingStopDetected; }
     int    GetUnprotectedPositionCount() const { return m_missingStopCount; }
@@ -78,10 +77,8 @@ public:
     
         void   RecordEquityCurveReturn(double equityPercentChange);
         void   UpdateEquityCurve();
-        void   SetUseEquityCurveForCVaR(bool use) { m_useEquityCurveForCVaR = use; }
     
     void   SetAssetClassCorrThreshold(double threshold) { m_assetClassCorrThreshold = MathMax(0.0, MathMin(1.0, threshold)); }
-    void   SetCrossAssetCorrThreshold(double threshold) { m_crossAssetCorrThreshold = MathMax(0.0, MathMin(1.0, threshold)); }
 
     // Crisis limits and hardcoded thresholds (Item 19): operator inputs bound at EA init.
     void   SetCVaRConfidence(double value)     { m_cvarConfidence = MathMax(0.50, MathMin(0.999, value)); }

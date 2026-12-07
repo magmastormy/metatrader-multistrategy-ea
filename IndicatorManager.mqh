@@ -814,6 +814,9 @@ bool CIndicatorManager::Owns(const int handle)
 // in 24 minutes), after which every reader of M15 ATR(14) received the DAILY ATR - the post-consensus
 // crisis gate printed ATR14/ATR50 = 8.2-14.2 on every symbol and vetoed every consensus entry.
 // The guard refuses to release a number the manager tracks; the manager frees them all at deinit.
+
+// Everything compiled after this line (the whole EA: both root programs include this file first)
+// releases through the guard. The manager's own releases above this line are the real call.
 bool IndicatorManagerGuardedRelease(const int handle)
 {
    if(handle == INVALID_HANDLE)
@@ -822,9 +825,6 @@ bool IndicatorManagerGuardedRelease(const int handle)
       return true;
    return IndicatorRelease(handle);
 }
-
-// Everything compiled after this line (the whole EA: both root programs include this file first)
-// releases through the guard. The manager's own releases above this line are the real call.
 #define IndicatorRelease IndicatorManagerGuardedRelease
 
 #endif // __INDICATOR_MANAGER_MQH__

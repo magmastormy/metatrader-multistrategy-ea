@@ -65,12 +65,6 @@ private:
 
     SKalmanMRSnapshot m_lastSnapshot;
 
-    double ComputeResidual(double price, double mu, double kappa, double prevPrice) const
-    {
-        double predictedMu = mu + kappa * (mu - prevPrice);
-        return price - predictedMu;
-    }
-
     void UpdateCovariance(double innovationVariance)
     {
         // Penalty adapts: raised in a quiet stretch, cut when innovation variance jumps.
@@ -268,16 +262,6 @@ public:
         m_lastZScore = (m_sigma > 1e-15) ? (price - m_mu) / m_sigma : 0.0;
     }
 
-    double ComputeZScore(double currentPrice) const
-    {
-        if(m_sigma < 1e-15)
-            return 0.0;
-
-        // (price - mu)/sigma in price units, 0.0 (not NaN) when sigma is unusable. No caller — the snapshot carries m_lastZScore, written by FLSUpdate.
-        double spread = currentPrice - m_mu;
-        return spread / m_sigma;
-    }
-
     //--- Half-width (price units) of the 95% band around mu; only ComputeSignalQuality reads it, nothing adapts a threshold from it.
     double GetPredictionIntervalWidth() const
     {
@@ -369,11 +353,7 @@ public:
         return true;
     }
 
-    double GetMu() const              { return m_mu; }
-    double GetKappa() const           { return m_kappa; }
-    double GetSigma() const           { return m_sigma; }
     double GetHalfLife() const        { return (m_kappa > 1e-10) ? MathLog(2.0) / m_kappa : 999.0; }
-    double GetZScore() const          { return m_lastZScore; }
     double GetSignalQuality() const   { return ComputeSignalQuality(); }
     bool   IsMeanReverting() const    { return m_kappa > 0.01; }
 

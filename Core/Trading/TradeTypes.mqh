@@ -350,15 +350,9 @@ struct SPositionParams
     bool enableBreakeven;
     bool enableTrailing;
     bool enablePartialClose;
-    bool enablePyramiding;
-    double pyramidTrigger;
-    double pyramidVolumeMultiplier;
-    int maxPyramidEntries;
-
     SPositionParams() : breakevenTrigger(0), breakevenBuffer(0), trailStart(0), trailDistance(0), trailStep(0),
                        partialClosePct(0), partialCloseTrigger(0), enableBreakeven(false), enableTrailing(false),
-                       enablePartialClose(false), enablePyramiding(false), pyramidTrigger(0), pyramidVolumeMultiplier(0),
-                       maxPyramidEntries(0) {}
+                       enablePartialClose(false) {}
 };
 
 struct STradeValidationResult

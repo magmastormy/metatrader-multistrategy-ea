@@ -398,17 +398,13 @@ public:
     }
 
     ENUM_FOUR_STATE_REGIME GetRegime() const { return m_lastSnapshot.regime; }
-    double GetKAMA() const { return m_kama; }
     double GetVolPercentile() const { return m_lastSnapshot.volPercentile; }
-    bool   IsHighVol() const { return m_lastSnapshot.isHighVol; }
     bool   IsBullish() const { return m_lastSnapshot.isBullish; }
-    int    GetBarsInRegime() const { return m_lastSnapshot.barsInRegime; }
 
     double GetTrendWeightMult() const { return m_lastSnapshot.trendWeightMult; }
     double GetMomentumWeightMult() const { return m_lastSnapshot.momentumWeightMult; }
     double GetMeanRevWeightMult() const { return m_lastSnapshot.meanRevWeightMult; }
     double GetBreakoutWeightMult() const { return m_lastSnapshot.breakoutWeightMult; }
-    double GetICTWeightMult() const { return m_lastSnapshot.ictWeightMult; }
 
     SFourStateSnapshot GetSnapshot() const { return m_lastSnapshot; }
 

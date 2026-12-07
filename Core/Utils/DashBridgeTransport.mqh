@@ -230,6 +230,35 @@ bool CDashBridgeTransport::BeginPush()
    if(m_pushInProgress)
       return false;
 
+   // Connectivity pre-check: if the server is not known reachable, probe it with a cheap GET
+   // before committing to a full state push. This avoids (a) building the entire JSON payload
+   // for nothing and (b) a blocking POST WebRequest on the timer path when the dashboard is down.
+   if(!m_connected)
+   {
+      string response;
+      string healthUrl = m_endpoint + "/health";
+      if(!SendHttpRequest("GET", healthUrl, "", response, 1000))
+      {
+         m_pushErrorCount++;
+         m_consecutiveFailures++;
+         m_connected = false;
+         if(m_consecutiveFailures >= 3)
+         {
+            m_retryAfter = TimeCurrent() + 60;
+            if(ShouldLogError())
+               LogState("push failing (" + IntegerToString(m_consecutiveFailures) +
+                        ", " + m_lastError + ") - pausing pushes for 60s", true);
+         }
+         else if(ShouldLogError())
+         {
+            LogState("Dashboard bridge push failed: " + m_lastError, true);
+         }
+         return false;
+      }
+      m_connected = true;
+      LogState("Dashboard bridge connection restored");
+   }
+
    m_pushInProgress = true;
    return true;
 }

@@ -641,8 +641,6 @@ public:
                   m_asyncTracker.GetReservedLedgerCount());
    }
 
-   double GetUsedScalpRiskPct() const { return m_riskBudget.Get(); }
-
 };
 
 #endif // CORE_SCALP_FAST_SCALP_ENGINE_MQH

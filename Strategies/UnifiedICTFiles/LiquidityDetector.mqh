@@ -103,36 +103,13 @@ public:
 
     void                DetectEqualHighsLows(int lookback = 50);
     void                DetectSwingLiquidity(int lookback = 50);
-    void                DetectSessionLiquidity();
     void                DetectTimeframeLiquidity();
 
     bool                DetectLiquiditySweep(SLiquidityPool &pool);
-    bool                HasRecentSweep(bool &isBuyside);
     bool                DetectTurtleSoup(STurtleSoupSignal &signal, const int maxBarsAgo = 3);
 
-    int                 GetPoolCount() const { return m_poolCount; }
-    bool                GetPool(int index, SLiquidityPool &pool);
-    int                 FindNearestLiquidity(double price, bool above);
-    int                 FindSweptLiquidity();
-
     // Checks
-    bool                IsNearLiquidity(double price, double tolerancePips = 20);
-    bool                HasBuysideLiquidity(double price);
-    bool                HasSellsideLiquidity(double price);
 
-    // External swing liquidity mapping
-    struct SExternalLiquidityPool
-    {
-        double price;
-        double strength;        // 0.0-1.0
-        bool   isHigh;          // true = swing high liquidity, false = swing low
-        bool   isSwept;
-        int    barAge;          // Bars since the swing formed
-
-        SExternalLiquidityPool() : price(0), strength(0), isHigh(false), isSwept(false), barAge(0) {}
-    };
-
-    int                 DetectExternalSwingLiquidity(SExternalLiquidityPool &pools[], int maxPools = 10, int lookback = 100);
 };
 
 CLiquidityDetector::CLiquidityDetector() :
@@ -543,30 +520,6 @@ bool CLiquidityDetector::DetectLiquiditySweep(SLiquidityPool &pool)
     return false;
 }
 
-bool CLiquidityDetector::HasRecentSweep(bool &isBuyside)
-{
-    for(int i = 0; i < m_poolCount; i++)
-    {
-        if(m_liquidityPools[i].isSwept && m_liquidityPools[i].confirmedReversal)
-        {
-            // Check if sweep was recent (within last 15 bars â€?widened from 5 for synthetics
-            // where liquidity sweeps may take more bars to develop on M15+)
-            int barsAgo = iBarShift(m_symbol, m_timeframe, m_liquidityPools[i].sweptTime);
-            if(barsAgo >= 0 && barsAgo <= 15)
-            {
-                isBuyside = (m_liquidityPools[i].type == UICT_LIQ_EQUAL_HIGHS ||
-                            m_liquidityPools[i].type == UICT_LIQ_SWING_HIGH ||
-                            m_liquidityPools[i].type == UICT_LIQ_DAILY_HIGH ||
-                            m_liquidityPools[i].type == UICT_LIQ_WEEKLY_HIGH ||
-                            m_liquidityPools[i].type == UICT_LIQ_MONTHLY_HIGH ||
-                            m_liquidityPools[i].type == UICT_LIQ_QUARTERLY_HIGH);
-                return true;
-            }
-        }
-    }
-
-    return false;
-}
 
 bool CLiquidityDetector::DetectTurtleSoup(STurtleSoupSignal &signal, const int maxBarsAgo)
 {
@@ -700,175 +653,15 @@ long CLiquidityDetector::GetAverageVolume(int bars)
     return (bars > 0) ? avgVol / bars : 0;
 }
 
-bool CLiquidityDetector::GetPool(int index, SLiquidityPool &pool)
-{
-    if(index < 0 || index >= m_poolCount) return false;
-    pool = m_liquidityPools[index];
-    return true;
-}
 
-int CLiquidityDetector::FindNearestLiquidity(double price, bool above)
-{
-    int nearestIndex = -1;
-    double minDistance = DBL_MAX;
 
-    for(int i = 0; i < m_poolCount; i++)
-    {
-        if(m_liquidityPools[i].isSwept) continue;
 
-        if(above)
-        {
-            if(m_liquidityPools[i].price > price)
-            {
-                double dist = m_liquidityPools[i].price - price;
-                if(dist < minDistance)
-                {
-                    minDistance = dist;
-                    nearestIndex = i;
-                }
-            }
-        }
-        else
-        {
-            if(m_liquidityPools[i].price < price)
-            {
-                double dist = price - m_liquidityPools[i].price;
-                if(dist < minDistance)
-                {
-                    minDistance = dist;
-                    nearestIndex = i;
-                }
-            }
-        }
-    }
 
-    return nearestIndex;
-}
 
-int CLiquidityDetector::FindSweptLiquidity()
-{
-    for(int i = 0; i < m_poolCount; i++)
-    {
-        if(m_liquidityPools[i].isSwept && m_liquidityPools[i].confirmedReversal)
-        {
-            return i;
-        }
-    }
-
-    return -1;
-}
-
-bool CLiquidityDetector::IsNearLiquidity(double price, double tolerancePips)
-{
-    double tolerance = tolerancePips * SymbolInfoDouble(m_symbol, SYMBOL_POINT);
-
-    for(int i = 0; i < m_poolCount; i++)
-    {
-        if(MathAbs(price - m_liquidityPools[i].price) < tolerance)
-            return true;
-    }
-
-    return false;
-}
-
-bool CLiquidityDetector::HasBuysideLiquidity(double price)
-{
-    return (FindNearestLiquidity(price, true) >= 0);
-}
-
-bool CLiquidityDetector::HasSellsideLiquidity(double price)
-{
-    return (FindNearestLiquidity(price, false) >= 0);
-}
 
 // Detect External Swing Liquidity
 // Scans for swing highs/lows that align with daily/weekly levels
 // Returns count of pools found, fills the pools array
-int CLiquidityDetector::DetectExternalSwingLiquidity(SExternalLiquidityPool &pools[], int maxPools = 10, int lookback = 100)
-{
-    ArrayResize(pools, 0);
-    int found = 0;
-    // per-side budgets - the shared counter let the swing-high pass
-    // consume every slot, so sell-side pools were never emitted.
-    int maxPerSide = MathMax(1, maxPools / 2);
-    int foundHighs = 0;
-
-    // Scan for swing highs (external buy-side liquidity)
-    for(int i = 2; i < lookback - 2 && foundHighs < maxPerSide; i++)
-    {
-        double h = iHigh(m_symbol, m_timeframe, i);
-        double hLeft = iHigh(m_symbol, m_timeframe, i + 1);
-        double hRight = iHigh(m_symbol, m_timeframe, i - 1);
-        if(h <= 0 || hLeft <= 0 || hRight <= 0) continue;
-
-        if(h > hLeft && h > hRight)
-        {
-            // Check if this swing high has been swept (current price above it)
-            double currentPrice = SymbolInfoDouble(m_symbol, SYMBOL_BID);
-            bool swept = (currentPrice > h);
-
-            SExternalLiquidityPool pool;
-            pool.price = h;
-            pool.isHigh = true;
-            pool.isSwept = swept;
-            pool.barAge = i;
-            // Strength based on how many touches near this level
-            pool.strength = 0.5;
-            // Check for equal highs (multiple bars near same price = stronger liquidity)
-            for(int j = i + 2; j < MathMin(i + 20, lookback - 2); j++)
-            {
-                double h2 = iHigh(m_symbol, m_timeframe, j);
-                if(h2 > 0 && MathAbs(h2 - h) < MathMax(m_equalTolerance * SymbolInfoDouble(m_symbol, SYMBOL_POINT), h * 0.00002))  // scale-free floor
-                {
-                    pool.strength = MathMin(1.0, pool.strength + 0.15);
-                    break;
-                }
-            }
-
-            ArrayResize(pools, found + 1);
-            pools[found] = pool;
-            found++;
-            foundHighs++;
-        }
-    }
-
-    // Scan for swing lows (external sell-side liquidity)
-    for(int i = 2; i < lookback - 2 && found - foundHighs < maxPerSide; i++)
-    {
-        double l = iLow(m_symbol, m_timeframe, i);
-        double lLeft = iLow(m_symbol, m_timeframe, i + 1);
-        double lRight = iLow(m_symbol, m_timeframe, i - 1);
-        if(l <= 0 || lLeft <= 0 || lRight <= 0) continue;
-
-        if(l < lLeft && l < lRight)
-        {
-            double currentPrice = SymbolInfoDouble(m_symbol, SYMBOL_BID);
-            bool swept = (currentPrice < l);
-
-            SExternalLiquidityPool pool;
-            pool.price = l;
-            pool.isHigh = false;
-            pool.isSwept = swept;
-            pool.barAge = i;
-            pool.strength = 0.5;
-            for(int j = i + 2; j < MathMin(i + 20, lookback - 2); j++)
-            {
-                double l2 = iLow(m_symbol, m_timeframe, j);
-                if(l2 > 0 && MathAbs(l2 - l) < MathMax(m_equalTolerance * SymbolInfoDouble(m_symbol, SYMBOL_POINT), l * 0.00002))  // scale-free floor
-                {
-                    pool.strength = MathMin(1.0, pool.strength + 0.15);
-                    break;
-                }
-            }
-
-            ArrayResize(pools, found + 1);
-            pools[found] = pool;
-            found++;
-        }
-    }
-
-    return found;
-}
 
 #endif // __UICT_LIQUIDITY_DETECTOR_MQH__
 

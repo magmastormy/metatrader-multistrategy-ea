@@ -863,13 +863,6 @@ int OnInit()
 
     // Replay async trade requests from persistence (restart recovery)
     g_orchestrator.GetTradeManager().ReplayAsyncTradeRequests();
-    if(!g_orchestrator.RestoreAsyncRiskReservations())
-    {
-        Print("[CRITICAL] Async ownership recovery incomplete - EA will not start");
-        delete g_orchestrator;
-        g_orchestrator = NULL;
-        return INIT_FAILED;
-    }
 
     // Restore engine states from open positions
     RestoreEngineStates();
@@ -979,7 +972,6 @@ string GetDeInitReasonText(int reasonCode)
     }
 }
 
-int GetMagicNumberPrefix() { return (int)InpMagicNumber; }
 
 // Restore Engine States (from MultiStrategyAutonomousEA.mq5)
 void RestoreEngineStates()
@@ -1001,11 +993,6 @@ void RestoreEngineStates()
 
         long magic = PositionGetInteger(POSITION_MAGIC);
         double volume = PositionGetDouble(POSITION_VOLUME);
-        ENUM_POSITION_TYPE type = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
-        double priceOpen = PositionGetDouble(POSITION_PRICE_OPEN);
-        double sl = PositionGetDouble(POSITION_SL);
-        double tp = PositionGetDouble(POSITION_TP);
-        datetime timeOpen = (datetime)PositionGetInteger(POSITION_TIME);
         string comment = PositionGetString(POSITION_COMMENT);
 
         // (T-03): range-based ownership check (the old magic/100 prefix

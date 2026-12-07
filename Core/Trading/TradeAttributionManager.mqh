@@ -42,10 +42,7 @@ private:
     ulong   m_attributionPositionIds[];
     string  m_attributionContributorCsv[];
 
-    bool    IsPositionIdStillOpen(const ulong positionId);
-
     bool IsAIContributorName(const string strategyName) const;
-
 public:
     int     FindAttributionIndexByPositionId(const ulong positionId) const;
     string  JoinContributors(const string &contributors[]) const;
@@ -78,15 +75,8 @@ public:
     string ExtractPredictionIdFromComment(const string comment);
     string BuildTradeCommentWithPrediction(const string baseComment, const string predictionId);
     string NormalizeClusterCode(const string clusterCode);
-    int    ClusterCodeToNumeric(const string clusterCode);
     string BuildClusterTaggedTradeComment(const string clusterCode, const string predictionId);
 
-    bool   ContributorsIncludeAI(const string &contributors[]);
-    bool   ContributorsIncludeName(const string &contributors[], const string contributorName);
-    bool   ContributorsIncludeONNX(const string &contributors[]);
-    bool   ContributorsIncludeTransformer(const string &contributors[]);
-    bool   ContributorsIncludeEnsemble(const string &contributors[]);
-    bool   ContributorsIncludeNeuralNetwork(const string &contributors[]);
     int    CountIndicatorContributors(const string &contributors[]);
 
     void   UpsertPositionAttribution(const ulong positionId, const string &contributors[]);
@@ -110,10 +100,6 @@ public:
     datetime GetAIPredictionTimeForPosition(const ulong positionId);
     ENUM_TRADE_SIGNAL GetAIPredictionSignalForPosition(const ulong positionId);
     void   RemoveAIPredictionPositionMap(const ulong positionId);
-
-    int    FindAIPendingRequestIndex(const uint requestId);
-    void   UpsertAIPendingRequestMap(const uint requestId, const string symbol, const datetime predictionTime, const ENUM_TRADE_SIGNAL predictionSignal);
-    bool   ConsumeAIPendingRequestMap(const uint requestId, const string symbol, datetime &predictionTime, ENUM_TRADE_SIGNAL &predictionSignal);
 
     int    FindPendingCloseProfitIndex(const ulong positionId);
     void   AccumulatePendingCloseProfit(const ulong positionId, const double netProfit);
@@ -140,19 +126,8 @@ public:
 private:
     void   NNDiagLog(const string message);
 
-    int    GetNNDiagEntryMapCount()     const { return m_nnDiagEntryMapCount; }
-    int    GetNNDiagCloseByIdCount()    const { return m_nnDiagCloseByIdCount; }
-    int    GetNNDiagCloseFallbackCount() const { return m_nnDiagCloseFallbackCount; }
-    int    GetNNDiagCloseMissCount()    const { return m_nnDiagCloseMissCount; }
-    int    GetNNDiagPartialCloseCount() const { return m_nnDiagPartialCloseCount; }
 
     void   IncrementNNDiagEntryMapCount()      { m_nnDiagEntryMapCount++; }
-    void   IncrementNNDiagCloseByIdCount()     { m_nnDiagCloseByIdCount++; }
-    void   IncrementNNDiagCloseFallbackCount() { m_nnDiagCloseFallbackCount++; }
-    void   IncrementNNDiagCloseMissCount()     { m_nnDiagCloseMissCount++; }
-    void   IncrementNNDiagPartialCloseCount()  { m_nnDiagPartialCloseCount++; }
-
-    void   ResetNNDiagnostics();
 };
 
 // Comment contract: BuildTradeCommentWithPrediction appends "|N:<predictionId>" and truncates the base to fit the 31-char broker cap; extraction returns everything after "|N:".
@@ -198,14 +173,6 @@ string CTradeAttributionManager::NormalizeClusterCode(const string clusterCode)
     return "N";
 }
 
-int CTradeAttributionManager::ClusterCodeToNumeric(const string clusterCode)
-{
-    if(clusterCode == "T") return (int)TREND_CLUSTER;            // 1
-    if(clusterCode == "R") return (int)MEAN_REVERSION_CLUSTER;   // 2
-    if(clusterCode == "S") return (int)STRUCTURE_CLUSTER;        // 3
-    return 0; // STRATEGY_CLUSTER_NONE
-}
-
 string CTradeAttributionManager::BuildClusterTaggedTradeComment(const string clusterCode, const string predictionId)
 {
     string compactBase = "K:" + NormalizeClusterCode(clusterCode) + "|EA";
@@ -219,48 +186,6 @@ bool CTradeAttributionManager::IsAIContributorName(const string strategyName) co
             strategyName == "Ensemble AI" ||
             strategyName == "Neural Network AI" ||
             strategyName == "ONNX AI");
-}
-
-bool CTradeAttributionManager::ContributorsIncludeAI(const string &contributors[])
-{
-    for(int i = 0; i < ArraySize(contributors); i++)
-    {
-        if(IsAIContributorName(contributors[i]))
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool CTradeAttributionManager::ContributorsIncludeName(const string &contributors[], const string contributorName)
-{
-    for(int i = 0; i < ArraySize(contributors); i++)
-    {
-        if(contributors[i] == contributorName)
-            return true;
-    }
-    return false;
-}
-
-bool CTradeAttributionManager::ContributorsIncludeONNX(const string &contributors[])
-{
-    return ContributorsIncludeName(contributors, "ONNX AI");
-}
-
-bool CTradeAttributionManager::ContributorsIncludeTransformer(const string &contributors[])
-{
-    return ContributorsIncludeName(contributors, "Transformer AI");
-}
-
-bool CTradeAttributionManager::ContributorsIncludeEnsemble(const string &contributors[])
-{
-    return ContributorsIncludeName(contributors, "Ensemble AI");
-}
-
-bool CTradeAttributionManager::ContributorsIncludeNeuralNetwork(const string &contributors[])
-{
-    return ContributorsIncludeName(contributors, "Neural Network AI");
 }
 
 int CTradeAttributionManager::CountIndicatorContributors(const string &contributors[])
@@ -353,88 +278,6 @@ void CTradeAttributionManager::RemoveAIPredictionPositionMap(const ulong positio
     m_positionManager.RemoveAIPredictionPositionMap(positionId);
 }
 
-// requestId is the key; a miss falls back to the last upserted entry whose symbol matches, whatever its age.
-int CTradeAttributionManager::FindAIPendingRequestIndex(const uint requestId)
-{
-    for(int i = 0; i < ArraySize(m_aiPendingRequestIds); i++)
-    {
-        if(m_aiPendingRequestIds[i] == requestId)
-            return i;
-    }
-    return -1;
-}
-
-void CTradeAttributionManager::UpsertAIPendingRequestMap(const uint requestId, const string symbol, const datetime predictionTime, const ENUM_TRADE_SIGNAL predictionSignal)
-{
-    if(requestId == 0 || symbol == "" || predictionTime <= 0 || predictionSignal == TRADE_SIGNAL_NONE)
-        return;
-
-    int idx = FindAIPendingRequestIndex(requestId);
-    if(idx >= 0)
-    {
-        m_aiPendingSymbols[idx] = symbol;
-        m_aiPendingPredictionTimes[idx] = predictionTime;
-        m_aiPendingPredictionSignals[idx] = predictionSignal;
-        return;
-    }
-
-    int size = ArraySize(m_aiPendingRequestIds);
-    ArrayResize(m_aiPendingRequestIds, size + 1);
-    ArrayResize(m_aiPendingSymbols, size + 1);
-    ArrayResize(m_aiPendingPredictionTimes, size + 1);
-    ArrayResize(m_aiPendingPredictionSignals, size + 1);
-    m_aiPendingRequestIds[size] = requestId;
-    m_aiPendingSymbols[size] = symbol;
-    m_aiPendingPredictionTimes[size] = predictionTime;
-    m_aiPendingPredictionSignals[size] = predictionSignal;
-}
-
-bool CTradeAttributionManager::ConsumeAIPendingRequestMap(const uint requestId, const string symbol, datetime &predictionTime, ENUM_TRADE_SIGNAL &predictionSignal)
-{
-    predictionTime = 0;
-    predictionSignal = TRADE_SIGNAL_NONE;
-
-    int idx = -1;
-    if(requestId > 0)
-        idx = FindAIPendingRequestIndex(requestId);
-
-    if(idx < 0 && symbol != "")
-    {
-        for(int i = ArraySize(m_aiPendingRequestIds) - 1; i >= 0; i--)
-        {
-            if(m_aiPendingSymbols[i] == symbol)
-            {
-                idx = i;
-                break;
-            }
-        }
-    }
-
-    if(idx < 0)
-        return false;
-
-    predictionTime = m_aiPendingPredictionTimes[idx];
-    predictionSignal = m_aiPendingPredictionSignals[idx];
-
-    int last = ArraySize(m_aiPendingRequestIds) - 1;
-    if(last >= 0)
-    {
-        if(idx != last)
-        {
-            m_aiPendingRequestIds[idx] = m_aiPendingRequestIds[last];
-            m_aiPendingSymbols[idx] = m_aiPendingSymbols[last];
-            m_aiPendingPredictionTimes[idx] = m_aiPendingPredictionTimes[last];
-            m_aiPendingPredictionSignals[idx] = m_aiPendingPredictionSignals[last];
-        }
-        ArrayResize(m_aiPendingRequestIds, last);
-        ArrayResize(m_aiPendingSymbols, last);
-        ArrayResize(m_aiPendingPredictionTimes, last);
-        ArrayResize(m_aiPendingPredictionSignals, last);
-    }
-
-    return true;
-}
-
 int CTradeAttributionManager::FindPendingCloseProfitIndex(const ulong positionId)
 {
     for(int i = 0; i < ArraySize(m_pendingClosePositionIds); i++)
@@ -515,24 +358,6 @@ for(int i = 0; i < count; i++)
 return count;
 }
 
-bool CTradeAttributionManager::IsPositionIdStillOpen(const ulong positionId)
-{
-    if(positionId == 0)
-        return false;
-
-    for(int i = 0; i < PositionsTotal(); i++)
-    {
-        ulong ticket = PositionGetTicket(i);
-        if(ticket == 0 || !PositionSelectByTicket(ticket))
-            continue;
-
-        ulong identifier = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
-        if(identifier == positionId)
-            return true;
-    }
-
-    return false;
-}
 
 int CTradeAttributionManager::FindAttributionIndexByPositionId(const ulong positionId) const
 {
@@ -792,16 +617,6 @@ void CTradeAttributionManager::RecordPositionAttribution(
             PrintFormat("[TRADE-ATTRIBUTION] Contributors: %s", contribStr);
         }
     }
-}
-
-void CTradeAttributionManager::ResetNNDiagnostics()
-{
-    m_nnDiagEntryMapCount = 0;
-    m_nnDiagCloseByIdCount = 0;
-    m_nnDiagCloseFallbackCount = 0;
-    m_nnDiagCloseMissCount = 0;
-    m_nnDiagPartialCloseCount = 0;
-    m_nnDiagLastSummaryTime = TimeCurrent();
 }
 
 // Drops every in-memory map: a position still open here loses its contributor link, so its later close is recorded unattributed.

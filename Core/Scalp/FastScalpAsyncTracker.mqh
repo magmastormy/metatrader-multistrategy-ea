@@ -295,7 +295,6 @@ public:
    }
 
    bool IsAsyncMode() const { return m_asyncMode; }
-   uint GetMaxLatencyMs() const { return m_maxLatencyMs; }
 
    void SetAsyncMode(bool enabled)
    {

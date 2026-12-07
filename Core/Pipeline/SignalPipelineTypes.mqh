@@ -6,15 +6,6 @@
 #include "../Utils/Enums.mqh"
 #include "../../Core/Registry/MathematicalEngineRegistry.mqh"
 
-// Filter Preset Types
-enum ENUM_FILTER_PRESET
-{
-    FILTER_PRESET_CONSERVATIVE,
-    FILTER_PRESET_BALANCED,
-    FILTER_PRESET_AGGRESSIVE,
-    FILTER_PRESET_CUSTOM
-};
-
 struct SReadinessScoreConfig
 {
     double healthyScore;
@@ -247,49 +238,6 @@ struct SignalFilterSettings
                readinessWeights.Validate();
     }
 
-    // Apply a preset configuration
-    void ApplyPreset(ENUM_FILTER_PRESET preset)
-    {
-        switch(preset)
-        {
-            case FILTER_PRESET_CONSERVATIVE:
-                trend.enabled = true; trend.minStrength = 60;
-                volatility.enabled = true; volatility.maxVolatility = 2.0;
-                liquidity.enabled = true;
-                structure.enabled = true;
-                session.enableTimeFilter = true; session.enableSessionFilter = true;
-                regimeCostGate.enabled = true; regimeCostGate.maxSpreadToAtrRatio = 0.15; regimeCostGate.maxEntryRangeZScore = 2.0;
-                confidence.minConfidence = 0.45; confidence.intrabarConfidenceCap = 0.03;
-                break;
-
-            case FILTER_PRESET_BALANCED:
-                trend.enabled = true; trend.minStrength = 50;
-                volatility.enabled = true; volatility.maxVolatility = 3.0;
-                liquidity.enabled = true;
-                structure.enabled = true;
-                session.enableTimeFilter = false; session.enableSessionFilter = false;
-                regimeCostGate.enabled = true; regimeCostGate.maxSpreadToAtrRatio = 0.25; regimeCostGate.maxEntryRangeZScore = 2.5;
-                confidence.minConfidence = 0.40; confidence.intrabarConfidenceCap = 0.05;
-                break;
-
-            case FILTER_PRESET_AGGRESSIVE:
-                trend.enabled = true; trend.minStrength = 35;
-                volatility.enabled = true; volatility.maxVolatility = 4.5;
-                liquidity.enabled = true;
-                structure.enabled = true;
-                session.enableTimeFilter = false; session.enableSessionFilter = false;
-                regimeCostGate.enabled = true; regimeCostGate.maxSpreadToAtrRatio = 0.40; regimeCostGate.maxEntryRangeZScore = 3.0;
-                confidence.minConfidence = 0.30; confidence.intrabarConfidenceCap = 0.08;
-                break;
-
-            case FILTER_PRESET_CUSTOM:
-            default:
-                // Keep current values
-                break;
-        }
-        // Re-validate after preset
-        Validate();
-    }
 };
 
 struct SPipelineEvidenceSnapshot

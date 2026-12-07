@@ -317,18 +317,6 @@ public:
         return total;
     }
 
-    double GetReservedRiskPercentForCluster(const string strategyCluster)
-    {
-        PruneStale();
-        double total = 0.0;
-        for(int i = 0; i < ArraySize(m_positions); i++)
-        {
-            if(m_positions[i].strategyCluster == strategyCluster)
-                total += MathMax(0.0, m_positions[i].riskPercent);
-        }
-        return total;
-    }
-
     int GetReservedPositionsOnSymbol(const string symbol, const string ownerTag = "")
     {
         PruneStale();

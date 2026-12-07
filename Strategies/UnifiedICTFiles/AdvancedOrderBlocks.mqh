@@ -86,7 +86,6 @@ private:
     double              GetATRValue(int period = 14);
     long                GetAverageVolume(int startBar, int window);
     bool                IsBullishType(const ENUM_ORDER_BLOCK_TYPE type) const;
-    bool                IsBearishType(const ENUM_ORDER_BLOCK_TYPE type) const;
 
 public:
                         CAdvancedOrderBlockDetector();
@@ -116,23 +115,7 @@ public:
 
     int                 GetOBCount() const { return m_obCount; }
     bool                GetOrderBlock(int index, SAdvancedOrderBlock &ob);
-    int                 FindActiveOBAtPrice(double price, double tolerance);
-    int                 FindBestBullishOB();
-    int                 FindBestBearishOB();
     double              GetFreshness(int obIndex);  // freshness decay, 0.0-1.0
-
-    bool                IsBullishOBType(ENUM_ORDER_BLOCK_TYPE type) const
-    {
-        return (type == OB_BREAKER_BULL || type == OB_PROPULSION_BULL ||
-                type == OB_REJECTION_BULL || type == OB_VACUUM_BULL ||
-                type == OB_CONTINUATION_BULL || type == OB_SOURCE_BULLISH);
-    }
-    bool                IsBearishOBType(ENUM_ORDER_BLOCK_TYPE type) const
-    {
-        return (type == OB_BREAKER_BEAR || type == OB_PROPULSION_BEAR ||
-                type == OB_REJECTION_BEAR || type == OB_VACUUM_BEAR ||
-                type == OB_CONTINUATION_BEAR || type == OB_SOURCE_BEARISH);
-    }
 };
 
 CAdvancedOrderBlockDetector::CAdvancedOrderBlockDetector() :
@@ -315,16 +298,6 @@ bool CAdvancedOrderBlockDetector::IsBullishType(const ENUM_ORDER_BLOCK_TYPE type
             type == OB_PROPULSION_BULL ||
             type == OB_REJECTION_BULL ||
             type == OB_VACUUM_BULL);
-}
-
-bool CAdvancedOrderBlockDetector::IsBearishType(const ENUM_ORDER_BLOCK_TYPE type) const
-{
-    return (type == OB_SOURCE_BEARISH ||
-            type == OB_CONTINUATION_BEAR ||
-            type == OB_BREAKER_BEAR ||
-            type == OB_PROPULSION_BEAR ||
-            type == OB_REJECTION_BEAR ||
-            type == OB_VACUUM_BEAR);
 }
 
 // Start bar of the newest impulsive run in the given direction; -1 if none in lookback.
@@ -1254,65 +1227,6 @@ bool CAdvancedOrderBlockDetector::GetOrderBlock(int index, SAdvancedOrderBlock &
     if(index < 0 || index >= m_obCount) return false;
     ob = m_orderBlocks[index];
     return true;
-}
-
-int CAdvancedOrderBlockDetector::FindActiveOBAtPrice(double price, double tolerance)
-{
-    for(int i = 0; i < m_obCount; i++)
-    {
-        if(m_orderBlocks[i].isMitigated) continue;
-
-        if(price >= m_orderBlocks[i].bottom - tolerance &&
-           price <= m_orderBlocks[i].top + tolerance)
-        {
-            return i;
-        }
-    }
-    return -1;
-}
-
-int CAdvancedOrderBlockDetector::FindBestBullishOB()
-{
-    int bestIndex = -1;
-    double bestStrength = 0;
-
-    for(int i = 0; i < m_obCount; i++)
-    {
-        if(m_orderBlocks[i].isMitigated) continue;
-
-        if(IsBullishType(m_orderBlocks[i].type))
-        {
-            if(m_orderBlocks[i].strength > bestStrength)
-            {
-                bestStrength = m_orderBlocks[i].strength;
-                bestIndex = i;
-            }
-        }
-    }
-
-    return bestIndex;
-}
-
-int CAdvancedOrderBlockDetector::FindBestBearishOB()
-{
-    int bestIndex = -1;
-    double bestStrength = 0;
-
-    for(int i = 0; i < m_obCount; i++)
-    {
-        if(m_orderBlocks[i].isMitigated) continue;
-
-        if(IsBearishType(m_orderBlocks[i].type))
-        {
-            if(m_orderBlocks[i].strength > bestStrength)
-            {
-                bestStrength = m_orderBlocks[i].strength;
-                bestIndex = i;
-            }
-        }
-    }
-
-    return bestIndex;
 }
 
 // Get Freshness: OB freshness decay 0.0-1.0
