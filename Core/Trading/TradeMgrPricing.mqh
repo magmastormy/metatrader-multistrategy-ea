@@ -12,20 +12,20 @@
 
 // --- Per-cycle ATR cache: within one ManageAllPositions pass, the same symbol's
 // ATR is read up to 4 times (BE buffer, trailing, activation, trailing-stop ATR).
-// Cache it once per symbol per cycle; ResetATRCache() invalidates at cycle start.
-string   g_atrCacheSymbols[];
-double   g_atrCacheValues[];
-int      g_atrCacheCycles[];
-int      g_atrCacheCount = 0;
-int      g_atrCurrentCycle = 0;
+// Keyed on (symbol, timeframe, period) so different TF/period reads never share
+// a value; ResetATRCache() invalidates at cycle start.
+string            g_atrCacheSymbols[64];
+double            g_atrCacheValues[64];
+ENUM_TIMEFRAMES   g_atrCacheTFs[64];
+int               g_atrCachePeriods[64];
+int               g_atrCacheCycles[64];
+int               g_atrCacheCount = 0;
+int               g_atrCurrentCycle = 0;
 
 void ResetATRCache()
 {
     g_atrCurrentCycle++;
     g_atrCacheCount = 0;
-    ArrayResize(g_atrCacheSymbols, 64);
-    ArrayResize(g_atrCacheValues, 64);
-    ArrayResize(g_atrCacheCycles, 64);
 }
 
 // A stop inside 1.5 spreads is noise and brokers often report stops level 0: hence MIN_STOP_SPREAD_MULTIPLIER and MIN_STOP_DISTANCE_POINTS.
@@ -53,10 +53,11 @@ public:
 
     static double CalculateATR(const string symbolParam, ENUM_TIMEFRAMES timeframe, int period)
     {
-        // Per-cycle cache: return cached value if this symbol was already resolved this cycle
+        // Per-cycle cache: return cached value if this (symbol, TF, period) was already resolved this cycle
         for(int i = 0; i < g_atrCacheCount; i++)
         {
-            if(g_atrCacheSymbols[i] == symbolParam && g_atrCacheCycles[i] == g_atrCurrentCycle)
+            if(g_atrCacheSymbols[i] == symbolParam && g_atrCacheTFs[i] == timeframe
+               && g_atrCachePeriods[i] == period && g_atrCacheCycles[i] == g_atrCurrentCycle)
                 return g_atrCacheValues[i];
         }
 
@@ -82,6 +83,8 @@ public:
         {
             g_atrCacheSymbols[g_atrCacheCount] = symbolParam;
             g_atrCacheValues[g_atrCacheCount] = result;
+            g_atrCacheTFs[g_atrCacheCount] = timeframe;
+            g_atrCachePeriods[g_atrCacheCount] = period;
             g_atrCacheCycles[g_atrCacheCount] = g_atrCurrentCycle;
             g_atrCacheCount++;
         }
