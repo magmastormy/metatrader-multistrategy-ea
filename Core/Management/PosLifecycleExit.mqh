@@ -168,6 +168,8 @@ public:
                 {
                     continue; // Position is profitable, don't force close
                 }
+                if(tradeManager.IsCloseDeferred(symbol))
+                    continue; // market closed; retried on the next tick
 
                 PrintFormat("[TIME-EXIT] Position %d held for %d hours (max %d) on %s with profit %.2f - closing",
                             ticket, hoursOpen, maxHoldHours, symbol, currentProfit);

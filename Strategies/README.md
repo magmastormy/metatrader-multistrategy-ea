@@ -31,6 +31,7 @@ This directory contains all indicator-based trading strategies for the Multi-Str
 | `OpeningRangeBreakoutStrategy.mqh` | — | 2 | 1.7 | Opening range breakouts |
 | `ICTSessionGapStrategy.mqh` | — | 2 | 1.5 | ICT session gap detection |
 | `ICTStructureShiftStrategy.mqh` | — | 2 | 1.6 | ICT structure shift detection |
+| `VolatilityTrendPullbackStrategy.mqh` | TREND | 1 | 1.8 | EMA(21/55) trend pullback with momentum reclaim; 1.0-2.2 ATR stop, 2R target (not yet backtested) |
 
 ---
 

@@ -94,6 +94,9 @@ public:
         }
 
         // Unmitigated breaker OBs only; price reads bar 1 (last closed bar), not the forming bar
+        double currentOpen  = iOpen(m_symbol, m_timeframe, 1);
+        double currentHigh  = iHigh(m_symbol, m_timeframe, 1);
+        double currentLow   = iLow(m_symbol, m_timeframe, 1);
         double currentClose = iClose(m_symbol, m_timeframe, 1);
 
         int bestBreakerIdx = -1;
@@ -112,9 +115,15 @@ public:
             if(ob.type != OB_BREAKER_BULL && ob.type != OB_BREAKER_BEAR)
                 continue;
 
-            // Retest = current close inside ob.bottom..ob.top
-            bool priceInZone = (currentClose >= ob.bottom && currentClose <= ob.top);
-            if(!priceInZone)
+            // Retest = bar 1 wicked/traded into the breaker zone and closed with directional rejection
+            bool zoneTouched = (currentHigh >= ob.bottom && currentLow <= ob.top);
+            if(!zoneTouched)
+                continue;
+
+            bool rejected = (ob.type == OB_BREAKER_BULL)
+                            ? (currentClose >= ob.bottom && currentClose > currentOpen)
+                            : (currentClose <= ob.top && currentClose < currentOpen);
+            if(!rejected)
                 continue;
 
             if(ob.strength > bestBreakerStrength)
@@ -169,23 +178,23 @@ public:
         bool structureAligned = bullish ? m_structureAnalyzer.IsBullishStructure()
                                         : m_structureAnalyzer.IsBearishStructure();
 
-        double score = 0.55;  // Base confidence
+        double score = 0.62;  // Base confidence for confirmed breaker retest + directional rejection
 
         // Freshness boost: fresh OBs (> 0.7) get +0.08
         if(freshness > 0.7)
             score += 0.08;
 
-        // FVG confluence: +0.10
+        // FVG confluence: +0.08
         if(hasFVGConfluence)
-            score += 0.10;
+            score += 0.08;
 
-        // CISD displacement: +0.05
+        // CISD displacement: +0.06
         if(hasCISD)
-            score += 0.05;
+            score += 0.06;
 
-        // Structure alignment: +0.07
+        // Structure alignment: +0.06
         if(structureAligned)
-            score += 0.07;
+            score += 0.06;
 
         confidence = MathMin(0.95, score);
 

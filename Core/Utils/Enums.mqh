@@ -103,6 +103,7 @@ enum ENUM_STRATEGY_INDEX
     SI_OPENING_RANGE_BREAKOUT = 20,
     SI_ICT_SESSION_GAP = 21,
     SI_ICT_STRUCTURE_SHIFT = 22,
+    SI_VOLATILITY_TREND_PULLBACK = 23,
     // Capacity, not a slot: STRATEGY_COUNT reserves 32 flag-vector entries so a new row can take a
     // free constant without touching array sizing. Empty slots are never enumerated - the flag builder
     // loops catalog rows, not the enum - so headroom costs nothing at runtime.

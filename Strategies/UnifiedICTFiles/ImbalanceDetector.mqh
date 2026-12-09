@@ -7,6 +7,8 @@
 #ifndef UICT_IMBALANCE_DETECTOR_MQH
 #define UICT_IMBALANCE_DETECTOR_MQH
 
+#include "../../IndicatorManager.mqh"
+
 struct SImbalance
 {
     datetime time;
@@ -69,6 +71,7 @@ public:
     void                CheckForIFVG();
 
     bool                GetImbalance(int index, SImbalance &imb);
+    int                 GetImbalanceCount() const { return m_imbCount; }
     int                 FindActiveImbalanceAtPrice(double price);
     int                 FindBestBullishImbalance();
     int                 FindBestBearishImbalance();
@@ -293,9 +296,11 @@ bool CImbalanceDetector::CheckRebalance(SImbalance &imb)
         if(imb.size > 0)
             imb.fillPercent = MathMax(imb.fillPercent, (filledRange / imb.size) * 100.0);  // keep deepest penetration, not the oldest bar's
 
+        // A bullish FVG is mitigated only when a closed candle closes below its bottom;
+        // a wick tap through bottom that closes back inside/above is a sweep-and-reclaim.
         if(imb.isBullish)
         {
-            if(close < imb.bottom || imb.fillPercent >= 100.0)
+            if(close < imb.bottom)
             {
                 imb.hasRebalanced = true;
                 return true;
@@ -303,7 +308,7 @@ bool CImbalanceDetector::CheckRebalance(SImbalance &imb)
         }
         else
         {
-            if(close > imb.top || imb.fillPercent >= 100.0)
+            if(close > imb.top)
             {
                 imb.hasRebalanced = true;
                 return true;
@@ -348,17 +353,13 @@ void CImbalanceDetector::CheckForIFVG()
 
 double CImbalanceDetector::GetATR(int period)
 {
-    int handle = iATR(m_symbol, m_timeframe, period);
+    int handle = CIndicatorManager::Instance().GetATRHandle(m_symbol, m_timeframe, period);
     if(handle == INVALID_HANDLE) return 0;
 
     double value[1];
-    if(CopyBuffer(handle, 0, 0, 1, value) > 0)
-    {
-        IndicatorRelease(handle);
+    if(CopyBuffer(handle, 0, 1, 1, value) > 0)
         return value[0];
-    }
 
-    IndicatorRelease(handle);
     return 0;
 }
 

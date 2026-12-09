@@ -287,8 +287,10 @@ ENUM_TRADE_SIGNAL CStrategyBase::GetSignal(double &confidence)
 
         if(!IsAlignedWithHigherTF((int)signal))
         {
-            confidence *= 0.5;
+            confidence *= 0.85;
         }
+
+        confidence = MathMax(0.0, MathMin(0.95, confidence));
 
         RecordSignal();
         if(m_lastDecisionReasonTag == "")
@@ -637,15 +639,17 @@ double CStrategyBase::GetRegimeConfidenceMultiplier()
     bool isRange = (m_regimeDetailedType == DETAILED_REGIME_HIGH_VOL_RANGE ||
                     m_regimeDetailedType == DETAILED_REGIME_LOW_VOL_RANGE);
 
+    // Gentle nudge only: ConsensusEngine::GetRegimeCategoryMultiplier() applies the
+    // authoritative regime gate, so crushing confidence here double-penalizes voters.
     if(m_strategyCluster == TREND_CLUSTER)
     {
-        if(isStrongTrend) return 1.5;
-        if(isRange) return 0.3;
+        if(isStrongTrend) return 1.15;
+        if(isRange) return 0.80;
     }
     else if(m_strategyCluster == MEAN_REVERSION_CLUSTER)
     {
-        if(isRange) return 1.5;
-        if(isStrongTrend) return 0.2;
+        if(isRange) return 1.15;
+        if(isStrongTrend) return 0.80;
     }
     // STRUCTURE_CLUSTER or unknown: neutral
     return 1.0;
@@ -685,9 +689,9 @@ double CStrategyBase::GetVolatilityDirectionMultiplier()
     ENUM_VOLATILITY_DIRECTION volDir = GetVolatilityDirection();
     switch(volDir)
     {
-        case VOL_EXPANDING:   return 1.2;  // Breakouts more likely
-        case VOL_CONTRACTING: return 0.8;  // Squeeze forming, reduce confidence
-        default:              return 1.0;  // VOL_STABLE
+        case VOL_EXPANDING:   return 1.10;  // Breakouts more likely
+        case VOL_CONTRACTING: return 0.90;  // Squeeze forming, mild caution
+        default:              return 1.0;   // VOL_STABLE
     }
 }
 

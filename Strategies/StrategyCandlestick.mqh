@@ -463,7 +463,7 @@ private:
         // inverted or understated stop through the gate.
         double execPrice = isBullish ? SymbolInfoDouble(m_symbol, SYMBOL_ASK)
                                      : SymbolInfoDouble(m_symbol, SYMBOL_BID);
-        if(execPrice <= 0.0) execPrice = patternPrice;
+        if(execPrice <= 0.0) return RejectSignal("CANDLE_NO_PRICE");
         if(!CSignalGuards::IsSignalTradable(execPrice, sl, tp, spreadPrice))
             return RejectSignal("CANDLE_NOT_TRADABLE");
 

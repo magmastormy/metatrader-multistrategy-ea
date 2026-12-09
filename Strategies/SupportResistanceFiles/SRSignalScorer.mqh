@@ -24,8 +24,8 @@ public:
     void AddTrendlineConfluence(bool yes)  { if(yes) m_score += 15; }  // Extra confluence
     void AddMultipleTouches(bool yes)      { if(yes) m_score += 10; }  // Level quality
 
-    // Signal threshold: 60+ out of 100
-    bool HasSignal() const { return m_score >= 60; }
+    // Signal threshold: 55+ out of 100 (at-level 30 + rejection 25 passes without requiring EMA/TL)
+    bool HasSignal() const { return m_score >= 55; }
     int  GetScore()  const { return m_score; }
 };
 

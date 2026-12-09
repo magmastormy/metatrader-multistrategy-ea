@@ -548,6 +548,13 @@ bool CLiquidityDetector::DetectTurtleSoup(STurtleSoupSignal &signal, const int m
 
         for(int shift = 1; shift <= limit; shift++)
         {
+            datetime eventTime = iTime(m_symbol, m_timeframe, shift);
+            if(pool.time > 0 && eventTime <= pool.time)
+                continue;
+            // Skip stale pools that already closed cleanly past the level on an earlier bar
+            if(pool.isSwept && pool.sweptTime > 0 && pool.sweptTime < eventTime)
+                continue;
+
             double high = iHigh(m_symbol, m_timeframe, shift);
             double low = iLow(m_symbol, m_timeframe, shift);
             double close = iClose(m_symbol, m_timeframe, shift);

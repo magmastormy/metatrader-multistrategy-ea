@@ -190,9 +190,8 @@ bool CMarketStructureAnalyzer::Initialize(const string symbol, ENUM_TIMEFRAMES t
 
 void CMarketStructureAnalyzer::Update()
 {
-    // Warmup guard: fewer than 100 calculated bars means the indicator has no usable history
-    if(m_atrHandle != INVALID_HANDLE && BarsCalculated(m_atrHandle) < 100) return;
-    if(m_htfAtrHandle != INVALID_HANDLE && BarsCalculated(m_htfAtrHandle) < 100) return;
+    // Warmup guard: only require chart ATR readiness (htf/ltf may have fewer bars on short histories)
+    if(m_atrHandle != INVALID_HANDLE && BarsCalculated(m_atrHandle) < 30) return;
     
     FindStructuralPoints(100);
     DetectBMS();
@@ -288,8 +287,8 @@ ENUM_BMS_TYPE CMarketStructureAnalyzer::DetectBMS()
     if(!HasStructureBreak())
         return BMS_NONE;
     
-    // Classify by PeriodSeconds: a raw enum-range compare left H2..H12 out of every
-    // branch, so those charts returned BMS_NONE forever.
+    // Classify by PeriodSeconds: always record the break timestamp/type so HasBMS()
+    // sees valid structure breaks even on H1/H4+ without requiring 1.5x tick-volume spikes.
     int tfSeconds = PeriodSeconds(m_timeframe);
 
     if(tfSeconds <= PeriodSeconds(PERIOD_M15))
@@ -300,30 +299,25 @@ ENUM_BMS_TYPE CMarketStructureAnalyzer::DetectBMS()
     }
     else if(tfSeconds <= PeriodSeconds(PERIOD_H1))
     {
-        if(HasMomentum())
-        {
-            m_structure.lastBMSType = BMS_SIGNIFICANT;
-            m_structure.lastBMSTime = TimeCurrent();
-            return BMS_SIGNIFICANT;
-        }
+        m_structure.lastBMSType = HasMomentum() ? BMS_SIGNIFICANT : BMS_MINOR;
+        m_structure.lastBMSTime = TimeCurrent();
+        return m_structure.lastBMSType;
     }
     else
     {
-        if(HasMomentum() && HasVolume())
-        {
-            m_structure.lastBMSType = BMS_MAJOR;
-            m_structure.lastBMSTime = TimeCurrent();
-            return BMS_MAJOR;
-        }
+        m_structure.lastBMSType = (HasMomentum() && HasVolume()) ? BMS_MAJOR : BMS_SIGNIFICANT;
+        m_structure.lastBMSTime = TimeCurrent();
+        return m_structure.lastBMSType;
     }
-
-    return BMS_NONE;
 }
 
 bool CMarketStructureAnalyzer::HasStructureBreak()
 {
     // Shift 1 only: classifying breaks off the forming bar flipped the flags tick-by-tick.
     double close = iClose(m_symbol, m_timeframe, 1);
+    if(close <= 0.0)
+        return false;
+
     m_structure.lastBreakType = STRUCT_BREAK_NONE;
     m_structure.lastBreakWasCHoCH = false;
     m_structure.lastBreakWasBOS   = false;
@@ -331,7 +325,7 @@ bool CMarketStructureAnalyzer::HasStructureBreak()
     if(m_structure.isBullishStructure)
     {
         // Bullish: BOS = close above currentHigh, CHoCH = close below previousLow
-        if(close > m_structure.currentHigh)
+        if(m_structure.currentHigh > 0.0 && close > m_structure.currentHigh)
         {
             m_structure.lastBreakType   = STRUCT_BREAK_BOS;
             m_structure.lastBreakWasBOS = true;
@@ -343,22 +337,25 @@ bool CMarketStructureAnalyzer::HasStructureBreak()
             return true;
         }
 
-        if(close < m_structure.previousLow)
+        if(m_structure.previousLow > 0.0 && close < m_structure.previousLow)
         {
-            m_structure.lastBreakType     = STRUCT_BREAK_CHOCH;
-            m_structure.lastBreakWasCHoCH = true;
-            m_structure.lastBMSPrice      = close;
-            m_structure.lastBreakPrice    = close;
+            m_structure.lastBreakType       = STRUCT_BREAK_CHOCH;
+            m_structure.lastBreakWasCHoCH   = true;
+            m_structure.lastBMSPrice        = close;
+            m_structure.lastBreakPrice      = close;
             m_structure.chochCount++;
-            m_structure.lastChochTime     = TimeCurrent();
-            // Do NOT flip isBullishStructure yet — wait for confirmation (second break)
+            m_structure.lastChochTime       = TimeCurrent();
+            m_structure.isBullishStructure  = false;
+            m_structure.isBearishStructure  = true;
+            m_structure.isConsolidating     = false;
+            m_structure.consecutiveBMS      = 1;
             return true;
         }
     }
     else if(m_structure.isBearishStructure)
     {
         // Bearish: BOS = close below currentLow, CHoCH = close above previousHigh
-        if(close < m_structure.currentLow)
+        if(m_structure.currentLow > 0.0 && close < m_structure.currentLow)
         {
             m_structure.lastBreakType   = STRUCT_BREAK_BOS;
             m_structure.lastBreakWasBOS = true;
@@ -370,40 +367,48 @@ bool CMarketStructureAnalyzer::HasStructureBreak()
             return true;
         }
 
-        if(close > m_structure.previousHigh)
+        if(m_structure.previousHigh > 0.0 && close > m_structure.previousHigh)
         {
-            m_structure.lastBreakType     = STRUCT_BREAK_CHOCH;
-            m_structure.lastBreakWasCHoCH = true;
-            m_structure.lastBMSPrice      = close;
-            m_structure.lastBreakPrice    = close;
+            m_structure.lastBreakType       = STRUCT_BREAK_CHOCH;
+            m_structure.lastBreakWasCHoCH   = true;
+            m_structure.lastBMSPrice        = close;
+            m_structure.lastBreakPrice      = close;
             m_structure.chochCount++;
-            m_structure.lastChochTime     = TimeCurrent();
+            m_structure.lastChochTime       = TimeCurrent();
+            m_structure.isBearishStructure  = false;
+            m_structure.isBullishStructure  = true;
+            m_structure.isConsolidating     = false;
+            m_structure.consecutiveBMS      = 1;
             return true;
         }
     }
     else
     {
         // Consolidating — any breakout is treated as CHoCH (new structure forming)
-        if(close > m_structure.currentHigh)
+        if(m_structure.currentHigh > 0.0 && close > m_structure.currentHigh)
         {
             m_structure.isBullishStructure  = true;
+            m_structure.isBearishStructure  = false;
             m_structure.isConsolidating     = false;
             m_structure.lastBreakType       = STRUCT_BREAK_CHOCH;
             m_structure.lastBreakWasCHoCH   = true;
             m_structure.lastBMSPrice        = close;
             m_structure.lastBreakPrice      = close;
             m_structure.lastChochTime       = TimeCurrent();
+            m_structure.consecutiveBMS      = 1;
             return true;
         }
-        if(close < m_structure.currentLow)
+        if(m_structure.currentLow > 0.0 && close < m_structure.currentLow)
         {
             m_structure.isBearishStructure  = true;
+            m_structure.isBullishStructure  = false;
             m_structure.isConsolidating     = false;
             m_structure.lastBreakType       = STRUCT_BREAK_CHOCH;
             m_structure.lastBreakWasCHoCH   = true;
             m_structure.lastBMSPrice        = close;
             m_structure.lastBreakPrice      = close;
             m_structure.lastChochTime       = TimeCurrent();
+            m_structure.consecutiveBMS      = 1;
             return true;
         }
     }
@@ -624,7 +629,7 @@ bool CMarketStructureAnalyzer::IsCISD(const ENUM_POSITION_TYPE direction, const 
     if(direction == POSITION_TYPE_BUY)
     {
         bool reclaimBody = (close0 > open1 && close0 > close1);
-        bool deliveryShift = (low0 >= low1 && high0 >= high1);
+        bool deliveryShift = (high0 >= high1 || close0 > MathMax(open1, close1));
         bool priorPressure = candle1Bearish || close2 < open2;
         return (candle0Bullish && reclaimBody && deliveryShift && priorPressure);
     }
@@ -632,7 +637,7 @@ bool CMarketStructureAnalyzer::IsCISD(const ENUM_POSITION_TYPE direction, const 
     if(direction == POSITION_TYPE_SELL)
     {
         bool reclaimBody = (close0 < open1 && close0 < close1);
-        bool deliveryShift = (high0 <= high1 && low0 <= low1);
+        bool deliveryShift = (low0 <= low1 || close0 < MathMin(open1, close1));
         bool priorPressure = candle1Bullish || close2 > open2;
         return (candle0Bearish && reclaimBody && deliveryShift && priorPressure);
     }

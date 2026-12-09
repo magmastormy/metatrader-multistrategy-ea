@@ -3,8 +3,8 @@
 #define SIMPLE_MOMENTUM_STRATEGY_MQH
 
 #include "../Core/Strategy/StrategyBase.mqh"
-// Pre-trade gating: ValidateWithRiskManager() delegates to CUnifiedRiskManager. It returns true when
-// none was injected, but registration refuses such a strategy (StrategyRegistryState.mqh:122).
+// Pre-trade gating: ValidateWithRiskManager() delegates to CUnifiedRiskManager. It returns false when
+// none was injected, so an unwired strategy never signals.
 #include "../Utilities/SafeCopyBuffer.mqh"
 #include "../Core/Risk/UnifiedRiskManager.mqh"
 #include "../Core/Utils/SignalGuards.mqh"
@@ -727,7 +727,9 @@ public:
             if(SafeCopyBuffer(m_atrHandle, 0, 1, 2, atrBuffer))
                 atr = atrBuffer[1]; // oldest-first layout: [1] is the newest closed bar
             double currentPrice = (signal == TRADE_SIGNAL_BUY) ? SymbolInfoDouble(m_symbol, SYMBOL_ASK) : SymbolInfoDouble(m_symbol, SYMBOL_BID);
-            double slDistance = (atr > 0) ? (atr * 2.0) : (currentPrice * 0.01); // 2x ATR or 1% fallback
+            if(atr <= 0.0)
+                return RejectSignal("MOMENTUM_NO_ATR");
+            double slDistance = atr * 2.0;
             double point = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
             double slPips = (point > 0) ? (slDistance / point) : 0;
 

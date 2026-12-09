@@ -79,7 +79,7 @@ public:
         }
 
         if(GetUnifiedRiskManager() == NULL)
-            Print("[PDL-BO] WARNING: UnifiedRiskManager not provided - trades will bypass validation!");
+            Print("[PDL-BO] WARNING: UnifiedRiskManager not provided - every setup will be rejected.");
 
         return true;
     }
@@ -150,7 +150,7 @@ public:
 
         double price = isBuy ? SymbolInfoDouble(m_symbol, SYMBOL_ASK) : SymbolInfoDouble(m_symbol, SYMBOL_BID);
         if(price <= 0.0)
-            price = close[0];
+            return RejectSignal("PDLBO_NO_PRICE");
 
         const double stop = isBuy ? (price - stopDistance) : (price + stopDistance);
         const double target = isBuy ? (price + targetDistance) : (price - targetDistance);

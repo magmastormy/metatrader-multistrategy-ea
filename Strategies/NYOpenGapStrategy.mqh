@@ -148,7 +148,7 @@ public:
         const bool dstNow = NYOpenIsUSDaylightTime(gmtNow);
         int windowStartMin = dstNow ? (13 * 60 + 30) : (14 * 60 + 30);
         int nowMin = nowDt.hour * 60 + nowDt.min;
-        bool inWindow = (nowMin >= windowStartMin && nowMin <= windowStartMin + 30);
+        bool inWindow = (nowMin >= windowStartMin && nowMin <= windowStartMin + 90);
         if(!inWindow)
         {
             SetDecisionReasonTag("NYGAP_OUTSIDE_WINDOW");
@@ -229,7 +229,7 @@ public:
             return TRADE_SIGNAL_NONE;
         }
 
-        if(gapSize < 0.5 * atr)
+        if(gapSize < 0.15 * atr)
         {
             SetDecisionReasonTag("NYGAP_GAP_TOO_SMALL");
             return TRADE_SIGNAL_NONE;
@@ -237,7 +237,7 @@ public:
 
         // --- Determine gap direction ---
         bool gapUp = (todayOpen > prevDayClose);
-        // Fade the gap: gap UP â†?SELL, gap DOWN â†?BUY
+        // Fade the gap: gap UP -> SELL, gap DOWN -> BUY
         bool bullish = !gapUp;
 
         // --- Check FVG confluence in gap-fill direction ---
@@ -249,14 +249,14 @@ public:
         SSessionGap ndog;
         bool hasNDOG = m_sessionGapDetector.GetNDOG(ndog);
         bool nearGapLevel = false;
-        double currentPrice = SymbolInfoDouble(m_symbol, SYMBOL_BID);
+        double currentPrice = bullish ? SymbolInfoDouble(m_symbol, SYMBOL_ASK) : SymbolInfoDouble(m_symbol, SYMBOL_BID);
         if(hasNDOG && ndog.isValid && !ndog.isFilled)
         {
             nearGapLevel = m_sessionGapDetector.IsNearGapMidpoint(currentPrice, 0.15);
         }
 
         // --- Confidence calculation ---
-        double score = 0.50;
+        double score = 0.60;
         if(hasFVGConfluence)  score += 0.10;  // FVG confluence boost
         if(gapSize > 1.0 * atr) score += 0.08;  // Large gap boost
         if(nearGapLevel)      score += 0.07;  // Near session gap detector level

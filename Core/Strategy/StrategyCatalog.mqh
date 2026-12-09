@@ -33,6 +33,7 @@
 #include "../../Strategies/OpeningRangeBreakoutStrategy.mqh"     // [CAT:Opening Range Breakout]
 #include "../../Strategies/ICTSessionGapStrategy.mqh"             // [CAT:ICT Session Gap]
 #include "../../Strategies/ICTStructureShiftStrategy.mqh"         // [CAT:ICT Structure Shift]
+#include "../../Strategies/VolatilityTrendPullbackStrategy.mqh" // [CAT:Volatility Trend Pullback]
 
 // 2. Catalog enums
 enum ENUM_CATALOG_KIND
@@ -108,6 +109,7 @@ CATALOG_SIMPLE_CREATOR(CatCreate_GapContinuation,        CGapContinuationStrateg
 CATALOG_SIMPLE_CREATOR(CatCreate_OpeningRangeBreakout,   COpeningRangeBreakoutStrategy)
 CATALOG_SIMPLE_CREATOR(CatCreate_ICTSessionGap,          CICTSessionGapStrategy)
 CATALOG_SIMPLE_CREATOR(CatCreate_ICTStructureShift,      CICTStructureShiftStrategy)
+CATALOG_SIMPLE_CREATOR(CatCreate_VolatilityTrendPullback, CVolatilityTrendPullbackStrategy)
 
 // 6. Row append
 void CatalogAdd(const string name,
@@ -166,7 +168,7 @@ void CatalogAdd(const string name,
     g_strategyCatalogCount++;
 }
 
-// 7. Catalog definition: 14 indicator rows + 5 AI rows
+// 7. Catalog definition: indicator rows, then 5 AI rows
 void BuildStrategyCatalog()
 {
     if(g_strategyCatalogBuilt)
@@ -203,6 +205,7 @@ void BuildStrategyCatalog()
     CatalogAdd("Opening Range Breakout", CAT_KIND_INDICATOR, CAT_AI_NONE, "", SI_OPENING_RANGE_BREAKOUT, -1, 1.7, -1.0, STRATEGY_TIER_2, PERIOD_CURRENT, PRIMARY_ALPHA, TREND_CLUSTER,        true, false, false, "", "", CatCreate_OpeningRangeBreakout, STRATEGY_VOLATILITY_BREAKOUT);
     CatalogAdd("ICT Session Gap",       CAT_KIND_INDICATOR, CAT_AI_NONE, "",  SI_ICT_SESSION_GAP,      -1, 1.5, -1.0, STRATEGY_TIER_2, PERIOD_CURRENT, PRIMARY_ALPHA, MEAN_REVERSION_CLUSTER, true, false, false, "", "", CatCreate_ICTSessionGap, STRATEGY_SUPPORT_RESISTANCE);
     CatalogAdd("ICT Structure Shift",   CAT_KIND_INDICATOR, CAT_AI_NONE, "",  SI_ICT_STRUCTURE_SHIFT,  -1, 1.6, -1.0, STRATEGY_TIER_2, PERIOD_CURRENT, PRIMARY_ALPHA, TREND_CLUSTER,          true, false, false, "", "", CatCreate_ICTStructureShift, STRATEGY_SUPPORT_RESISTANCE);
+    CatalogAdd("Volatility Trend Pullback", CAT_KIND_INDICATOR, CAT_AI_NONE, "", SI_VOLATILITY_TREND_PULLBACK, -1, 1.8, -1.0, STRATEGY_TIER_1, PERIOD_CURRENT, PRIMARY_ALPHA, TREND_CLUSTER,       true, true,  false, "", "", CatCreate_VolatilityTrendPullback, STRATEGY_SUPPORT_RESISTANCE);
 
     //--- 5 AI adapters: created by CStrategyFactory and registered by the orchestrator, not by AutoRegisterStrategies ---
     //    AI rows keep the manager's base timeframe.

@@ -128,3 +128,5 @@ recovered_ConsensusEngine.mqh
 !Resources/model.contract.txt
 .tmp*.py
 -p/
+# Per-strategy backtest sweep output (large, reproducible)
+Tools/artifacts/sweeps/

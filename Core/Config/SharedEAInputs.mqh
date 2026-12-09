@@ -106,6 +106,7 @@ input bool     InpEnableGapContinuation = true;
 input bool     InpEnableOpeningRangeBreakout = true;
 input bool     InpEnableICTSessionGap = true;
 input bool     InpEnableICTStructureShift = true;
+input bool     InpEnableVolatilityTrendPullback = true;
 input bool     InpUseSymbolClassProfiles = false;
 input ENUM_STRATEGY_INDEX InpSingleStrategy = SI_NONE;   // SI_NONE = all strategies; any SI_* = only that strategy runs at will
 
@@ -164,6 +165,7 @@ input double   InpWeightGapContinuation = 1.5;
 input double   InpWeightOpeningRangeBreakout = 1.7;
 input double   InpWeightICTSessionGap = 1.5;
 input double   InpWeightICTStructureShift = 1.6;
+input double   InpWeightVolatilityTrendPullback = 1.8;
 
 input group "Regime, Skew & Family Weighting";
 input bool     InpEnableSessionWeights = true;
@@ -398,6 +400,7 @@ input double   InpMinTrendStrength = 50.0;
 input double   InpMaxVolatility = 3.0;
 input bool     InpEnableStructureFilter = true;
 input bool     InpEnableLiquidityFilter = true;
+input bool     InpSyntheticDriftOnly = false;   // true: sell-only on Boom, buy-only on Crash (consensus entries; Spike Hunter unaffected)
 input int      InpDormancyStrikeBars = 3;
 input int      InpDormancyCooldownMinutes = 30;
 
@@ -517,6 +520,7 @@ void PopulateSharedOrchestratorConfig(SOrchestratorConfig &config)
     config.enableOpeningRangeBreakout = InpEnableOpeningRangeBreakout;
     config.enableICTSessionGap = InpEnableICTSessionGap;
     config.enableICTStructureShift = InpEnableICTStructureShift;
+    config.enableVolatilityTrendPullback = InpEnableVolatilityTrendPullback;
     config.adxMinLotMultiplier = InpAdxMinLotMultiplier;
     config.adxAllowNoTrendTrading = InpAdxTradeOnNoTrend;
     config.useSymbolClassProfiles = InpUseSymbolClassProfiles;
@@ -572,6 +576,7 @@ void PopulateSharedOrchestratorConfig(SOrchestratorConfig &config)
     config.weightOpeningRangeBreakout = InpWeightOpeningRangeBreakout;
     config.weightICTSessionGap = InpWeightICTSessionGap;
     config.weightICTStructureShift = InpWeightICTStructureShift;
+    config.weightVolatilityTrendPullback = InpWeightVolatilityTrendPullback;
 
     // AI Engine settings (shared fields only; master toggles are mode-specific)
     config.pythonBridgeEndpoint = InpPythonBridgeEndpoint;
@@ -738,6 +743,7 @@ void PopulateSharedOrchestratorConfig(SOrchestratorConfig &config)
     config.minTrendStrength = InpMinTrendStrength;
     config.maxVolatility = InpMaxVolatility;
     config.enableStructureFilter = InpEnableStructureFilter;
+    config.syntheticDriftOnly = InpSyntheticDriftOnly;
     config.enableLiquidityFilter = InpEnableLiquidityFilter;
     config.dormancyStrikeBars = MathMax(1, InpDormancyStrikeBars);
     config.dormancyCooldownMinutes = MathMax(1, InpDormancyCooldownMinutes);

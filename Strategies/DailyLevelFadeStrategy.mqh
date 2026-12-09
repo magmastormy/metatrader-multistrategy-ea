@@ -70,7 +70,7 @@ public:
         }
 
         if(GetUnifiedRiskManager() == NULL)
-            Print("[PDL-FADE] WARNING: UnifiedRiskManager not provided - trades will bypass validation!");
+            Print("[PDL-FADE] WARNING: UnifiedRiskManager not provided - every setup will be rejected.");
 
         return true;
     }
@@ -154,7 +154,7 @@ public:
 
         double price = isBuy ? SymbolInfoDouble(m_symbol, SYMBOL_ASK) : SymbolInfoDouble(m_symbol, SYMBOL_BID);
         if(price <= 0.0)
-            price = barClose[0];
+            return RejectSignal("PDLFADE_NO_PRICE");
 
         // The entry must still be near the level it is fading; if the market already ran, the fade is gone.
         const double level = isBuy ? priorLow : priorHigh;

@@ -86,7 +86,7 @@ public:
             PrintFormat("[ICTSG] WARNING: session gap detector failed to initialise for %s - row will stay silent.", symbol);
 
         if(GetUnifiedRiskManager() == NULL)
-            Print("[ICTSG] WARNING: UnifiedRiskManager not provided - trades will bypass validation!");
+            Print("[ICTSG] WARNING: UnifiedRiskManager not provided - every setup will be rejected.");
 
         return true;
     }
@@ -175,7 +175,7 @@ public:
 
         double entry = isBuy ? SymbolInfoDouble(m_symbol, SYMBOL_ASK) : SymbolInfoDouble(m_symbol, SYMBOL_BID);
         if(entry <= 0.0)
-            entry = price;
+            return RejectSignal("ICTSG_NO_PRICE");
 
         const double point = PointSize();
         const long spreadPoints = SymbolInfoInteger(m_symbol, SYMBOL_SPREAD);

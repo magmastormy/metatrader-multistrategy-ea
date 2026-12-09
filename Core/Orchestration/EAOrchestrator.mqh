@@ -1596,6 +1596,7 @@ bool InitializeComponents()
                                     m_config.dormancyCooldownMinutes);
     Print("[INIT] SignalGenerator initialized");
 
+    m_candidateBuilder.SetSyntheticDriftOnly(m_config.syntheticDriftOnly);
     if(!m_candidateBuilder.Initialize(&m_positionSizer, &m_unifiedRiskManager))
     {
         Print("[CRITICAL] CandidateBuilder initialization FAILED");
@@ -1990,8 +1991,8 @@ bool InitializeEnterpriseManagerForSymbol(const string symbol, bool& strategyFla
                                m_config.atrCrisisRatioThresholdDefault);
     PrintFormat("[VALIDATOR-CONFIG] %s | quality_newbar=%.3f quality_intrabar=%.3f | hard_spread_cutoff=%.1fpts (input=%.1f entry_max=%.1f symbol_limit=%.1f) | OFI=%s VPIN=%s | spread_atr=%.2f/%.2f",
                 symbol,
-                MathMax(0.0, MathMin(1.0, m_config.validatorIntrabarMinQuality)),
                 MathMax(0.0, MathMin(1.0, m_config.validatorNewBarMinQuality)),
+                MathMax(0.0, MathMin(1.0, m_config.validatorIntrabarMinQuality)),
                 validatorHardSpreadCutoff,
                 m_config.hardSpreadCutoffPoints,
                 m_config.maxEntrySpreadPoints,
@@ -2104,6 +2105,7 @@ double StrategyConfigWeight(const int siIndex, const double catalogFallback)
         case SI_OPENING_RANGE_BREAKOUT: return m_config.weightOpeningRangeBreakout;
         case SI_ICT_SESSION_GAP:        return m_config.weightICTSessionGap;
         case SI_ICT_STRUCTURE_SHIFT:    return m_config.weightICTStructureShift;
+        case SI_VOLATILITY_TREND_PULLBACK: return m_config.weightVolatilityTrendPullback;
     }
     return catalogFallback;
 }

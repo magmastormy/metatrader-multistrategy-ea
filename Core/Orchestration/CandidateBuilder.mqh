@@ -79,6 +79,7 @@ private:
 
     // Stop-geometry experiment switches. All zero = the shipped resolver, byte for byte.
     int                         m_stopAtrTimeframe;
+    bool                        m_syntheticDriftOnly;
     double                      m_swingSnapAtrMin;
     double                      m_swingSnapAtrMax;
     double                      m_swingSnapBufferPips;
@@ -136,7 +137,8 @@ public:
             m_stopAtrTimeframe(0), m_swingSnapAtrMin(0.0), m_swingSnapAtrMax(0.0),
             m_swingSnapBufferPips(5.0), m_swingSnapLookbackBars(15),
             m_aiStandaloneMinConfidence(0.65),
-            m_authorityBlockedTotal(0), m_authorityBlockSymbolsCount(0)
+            m_authorityBlockedTotal(0), m_authorityBlockSymbolsCount(0),
+            m_syntheticDriftOnly(false)
             {
             }
     
@@ -248,6 +250,9 @@ public:
         m_aiStandaloneMinConfidence = aiStandaloneConf;
     }
 
+    // Boom drifts down between upward spikes and Crash drifts up between downward spikes.
+    void SetSyntheticDriftOnly(const bool enabled) { m_syntheticDriftOnly = enabled; }
+
     // Stop-geometry arm selector. Called once at init; 0/0 keeps the resolver on its shipped path.
     void ConfigureStopGeometry(int atrTimeframe, double swingSnapMin, double swingSnapMax,
                                double swingSnapBuffer, int swingSnapLookback)
@@ -335,6 +340,13 @@ public:
         candidate.symbol = symbol;
         candidate.orderType = (signal == TRADE_SIGNAL_BUY) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
         candidate.confidence = confidence;
+
+        if(m_syntheticDriftOnly && IsBoomCrashSyntheticSymbolName(symbol))
+        {
+            const bool isBoom = (StringFind(NormalizeInstrumentSymbolName(symbol), "BOOM ") >= 0);
+            if((isBoom && signal == TRADE_SIGNAL_BUY) || (!isBoom && signal == TRADE_SIGNAL_SELL))
+                return RejectCandidate(candidate, "synthetic_counter_drift");
+        }
         candidate.qualityScore = ctx.directionalQuality;
         candidate.convictionScore = ctx.convictionScore;
         candidate.readinessScore = ctx.readinessScore;

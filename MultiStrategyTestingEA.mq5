@@ -72,7 +72,7 @@ enum ENUM_COMPLETE_TEST_PROFILE
     //--- Curated Strategy Families (Combination Profiles)
     TEST_PROFILE_TREND_SUITE         = 50,  // Trend + Momentum + VB + SR
     TEST_PROFILE_MEANREV_SUITE       = 51,  // MR + FVG + Turtle + Breaker
-    TEST_PROFILE_ICT_SMC_SUITE       = 52,  // ICT + Candle + Unicorn + POT
+    TEST_PROFILE_ICT_SMC_SUITE       = 52,  // ICT/SMC rows + Candlestick
     TEST_PROFILE_SESSION_SUITE       = 53,  // NYGap + Asian + LiqSweep + RangeComp
     TEST_PROFILE_SCALP_ENGINES_SUITE = 54,  // FastScalp + SpikeHunter + ATRScalp + GridRecovery
 
@@ -123,6 +123,7 @@ struct SCompleteTestFlags
     bool openingRangeBreakout;
     bool ictSessionGap;
     bool ictStructureShift;
+    bool volatilityTrendPullback;
     // AI roster
     bool aiModeEnabled;
     bool neuralNetwork;
@@ -155,6 +156,7 @@ void ClearCompleteTestFlags(SCompleteTestFlags &f)
     f.emaRibbon = false;             f.gapContinuation = false;
     f.openingRangeBreakout = false;  f.ictSessionGap = false;
     f.ictStructureShift = false;
+    f.volatilityTrendPullback = false;
     f.aiModeEnabled = false;         f.neuralNetwork = false;
     f.transformer = false;           f.ensemble = false;
     f.onnxAI = false;
@@ -177,6 +179,7 @@ void EnableAllIndicators(SCompleteTestFlags &f)
     f.emaRibbon = true;              f.gapContinuation = true;
     f.openingRangeBreakout = true;   f.ictSessionGap = true;
     f.ictStructureShift = true;
+    f.volatilityTrendPullback = true;
 }
 
 void EnableAllAI(SCompleteTestFlags &f)
@@ -257,7 +260,10 @@ bool ApplyCompleteTestProfile(ENUM_COMPLETE_TEST_PROFILE profile, SCompleteTestF
             flags.turtleSoup = true; flags.breakerBlock = true;
             return true;
         case TEST_PROFILE_ICT_SMC_SUITE:
-            flags.candlestick = true;    // the only ICT-family row that still has a class
+            flags.candlestick = true;          flags.fvgScalper = true;
+            flags.turtleSoup = true;           flags.breakerBlock = true;
+            flags.liquiditySweep = true;       flags.ictSessionGap = true;
+            flags.ictStructureShift = true;
             return true;
         case TEST_PROFILE_SESSION_SUITE:
             flags.nyOpenGap = true; flags.asianRangeBreak = true;
@@ -317,12 +323,12 @@ void LogCompleteActivationMatrix()
                 (int)g_completeFlags.breakerBlock, (int)g_completeFlags.nyOpenGap,
                 (int)g_completeFlags.asianRangeBreak, (int)g_completeFlags.statisticalArbitrage,
                 (int)g_completeFlags.liquiditySweep, (int)g_completeFlags.rangeCompression);
-    PrintFormat("[TEST-PROFILE] ind+: donchian=%d rsi2=%d dlbo=%d dlfade=%d ribbon=%d gapcont=%d orb=%d ictgap=%d ictshift=%d",
+    PrintFormat("[TEST-PROFILE] ind+: donchian=%d rsi2=%d dlbo=%d dlfade=%d ribbon=%d gapcont=%d orb=%d ictgap=%d ictshift=%d vtpb=%d",
                 (int)g_completeFlags.donchianBreakout, (int)g_completeFlags.rsi2Pullback,
                 (int)g_completeFlags.dailyLevelBreakout, (int)g_completeFlags.dailyLevelFade,
                 (int)g_completeFlags.emaRibbon, (int)g_completeFlags.gapContinuation,
                 (int)g_completeFlags.openingRangeBreakout, (int)g_completeFlags.ictSessionGap,
-                (int)g_completeFlags.ictStructureShift);
+                (int)g_completeFlags.ictStructureShift, (int)g_completeFlags.volatilityTrendPullback);
     PrintFormat("[TEST-PROFILE] ai: mode=%d nn=%d transf=%d ens=%d onnx=%d | engines: scalp=%d spike=%d grid=%d atr=%d | deadcode: hurst=%d ou=%d",
                 (int)g_completeFlags.aiModeEnabled, (int)g_completeFlags.neuralNetwork,
                 (int)g_completeFlags.transformer, (int)g_completeFlags.ensemble,
@@ -437,6 +443,7 @@ SOrchestratorConfig BuildOrchestratorConfig()
         config.enableOpeningRangeBreakout = g_completeFlags.openingRangeBreakout;
         config.enableICTSessionGap = g_completeFlags.ictSessionGap;
         config.enableICTStructureShift = g_completeFlags.ictStructureShift;
+        config.enableVolatilityTrendPullback = g_completeFlags.volatilityTrendPullback;
 
         config.enableAIMode = g_completeFlags.aiModeEnabled;
         config.enableNeuralNetwork = g_completeFlags.neuralNetwork;
@@ -497,6 +504,7 @@ SOrchestratorConfig BuildOrchestratorConfig()
         config.enableOpeningRangeBreakout = InpEnableOpeningRangeBreakout;
         config.enableICTSessionGap = InpEnableICTSessionGap;
         config.enableICTStructureShift = InpEnableICTStructureShift;
+        config.enableVolatilityTrendPullback = InpEnableVolatilityTrendPullback;
 
         // AI
         config.enableAIMode = InpEnableAIMode;

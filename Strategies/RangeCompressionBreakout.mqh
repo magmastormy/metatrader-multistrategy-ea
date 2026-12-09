@@ -103,7 +103,7 @@ public:
         m_kcPeriod(20),
         m_kcATRMultiple(1.5),
         m_atrPeriod(14),
-        m_minSqueezeBars(6),
+        m_minSqueezeBars(4),
         m_hurstTrendThreshold(0.55),
         m_hurstMRThreshold(0.45),
         m_volumeConfirmRatio(1.5),
@@ -313,6 +313,7 @@ public:
                         {
                             PrintFormat("[COMPRESSION] Trend filter rejected BUY | price=%.5f < MA=%.5f",
                                         close[0], maVal[0]);
+                            m_squeezeBarCount = 0;
                             LogRejectEvent("TREND_FILTER_REJECT");
                             return signal;
                         }
@@ -320,17 +321,15 @@ public:
                         {
                             PrintFormat("[COMPRESSION] Trend filter rejected SELL | price=%.5f > MA=%.5f",
                                         close[0], maVal[0]);
+                            m_squeezeBarCount = 0;
                             LogRejectEvent("TREND_FILTER_REJECT");
                             return signal;
                         }
                     }
                 }
 
-                if(!CheckVolumeConfirmation())
-                {
-                    LogRejectEvent("NO_VOLUME_CONFIRM");
-                    return signal;
-                }
+                // Volume surge is a confidence boost, not a hard gate (tick volume on synthetics/quiet FX sessions varies)
+                bool hasVolumeSurge = CheckVolumeConfirmation();
 
                 datetime currentBarTime = iTime(m_symbol, m_timeframe, 1);
                 if(currentBarTime == m_lastSignalBar)
@@ -360,7 +359,7 @@ public:
                         signal.stopLoss = kcUpper;
                         signal.takeProfit = close[0] - squeezeRange * 2.0;
                     }
-                    signal.confidence = 0.65 + MathMin(0.2, (m_squeezeBarCount - m_minSqueezeBars) * 0.02);
+                    signal.confidence = 0.65 + MathMin(0.20, (m_squeezeBarCount - m_minSqueezeBars) * 0.02) + (hasVolumeSurge ? 0.06 : 0.0);
                 }
                 else // isFade
                 {
@@ -375,12 +374,13 @@ public:
                         signal.stopLoss = bbUpper[0] + atr[0] * 0.5;
                         signal.takeProfit = bbMiddle[0];
                     }
-                    signal.confidence = 0.55 + MathMin(0.15, (m_squeezeBarCount - m_minSqueezeBars) * 0.015);
+                    signal.confidence = 0.58 + MathMin(0.15, (m_squeezeBarCount - m_minSqueezeBars) * 0.015) + (hasVolumeSurge ? 0.06 : 0.0);
                 }
 
-                signal.reason = StringFormat("SQUEEZE_BREAKOUT | bars=%d | H=%.3f | %s | vol_confirm=yes",
+                signal.reason = StringFormat("SQUEEZE_BREAKOUT | bars=%d | H=%.3f | %s | vol_confirm=%s",
                                               m_squeezeBarCount, hurst,
-                                              isMomentum ? "MOMENTUM" : "FADE");
+                                              isMomentum ? "MOMENTUM" : "FADE",
+                                              hasVolumeSurge ? "yes" : "no");
 
                 m_lastSignalBar = currentBarTime;
                 m_squeezeBarCount = 0;
@@ -416,21 +416,24 @@ public:
         SCompressionSignal sig = GetSignal();
         confidence = sig.confidence;
         m_lastDecisionReasonTag = sig.reason;
-        if(sig.direction != TRADE_SIGNAL_NONE && sig.entryPrice > 0)
+        if(sig.direction != TRADE_SIGNAL_NONE)
         {
+            // Measure from the live fill side; the closed-bar entry reference can be stale.
+            sig.entryPrice = (sig.direction == TRADE_SIGNAL_BUY) ? SymbolInfoDouble(m_symbol, SYMBOL_ASK)
+                                                                 : SymbolInfoDouble(m_symbol, SYMBOL_BID);
             double point = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
             long spreadPoints = SymbolInfoInteger(m_symbol, SYMBOL_SPREAD);
             double spreadPrice = (point > 0) ? (double)spreadPoints * point : 0.0;
 
-            if(!CSignalGuards::IsSignalTradable(sig.entryPrice, sig.stopLoss, sig.takeProfit, spreadPrice))
+            if(point <= 0.0 || !CSignalGuards::IsSignalTradable(sig.entryPrice, sig.stopLoss, sig.takeProfit, spreadPrice))
             {
                 LogRejectEvent("COMPRESSION_NOT_TRADABLE");
+                confidence = 0.0;
                 return TRADE_SIGNAL_NONE;
             }
 
-            if(point > 0)
-                SetProposedStops(MathAbs(sig.entryPrice - sig.stopLoss) / point,
-                                 MathAbs(sig.takeProfit - sig.entryPrice) / point);
+            SetProposedStops(MathAbs(sig.entryPrice - sig.stopLoss) / point,
+                             MathAbs(sig.takeProfit - sig.entryPrice) / point);
         }
         return sig.direction;
     }

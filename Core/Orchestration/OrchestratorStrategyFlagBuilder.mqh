@@ -48,6 +48,7 @@ public:
             case SI_OPENING_RANGE_BREAKOUT: return config.enableOpeningRangeBreakout;
             case SI_ICT_SESSION_GAP:        return config.enableICTSessionGap;
             case SI_ICT_STRUCTURE_SHIFT:    return config.enableICTStructureShift;
+            case SI_VOLATILITY_TREND_PULLBACK: return config.enableVolatilityTrendPullback;
         }
         hasInput = false;
         return false;

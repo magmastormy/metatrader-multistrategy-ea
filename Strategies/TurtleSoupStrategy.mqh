@@ -106,23 +106,18 @@ public:
         bool structureAligned = bullish ? m_structureAnalyzer.IsBullishStructure()
                                         : m_structureAnalyzer.IsBearishStructure();
 
-        // Either structure alignment or a fast CISD qualifies the reversal
-        bool fastCHOCH = bullish ? m_structureAnalyzer.IsCISD(POSITION_TYPE_BUY, 1)
-                                 : m_structureAnalyzer.IsCISD(POSITION_TYPE_SELL, 1);
-
-        if(!structureAligned && !fastCHOCH)
-        {
-            SetDecisionReasonTag("TURTLE_STRUCTURE_NOT_ALIGNED");
-            return TRADE_SIGNAL_NONE;
-        }
+        // Check recent CISD (1-3 bars) or displacement; a sweep is counter-trend by nature so
+        // structure alignment and CISD serve as confluence quality checks rather than a deadlocking gate.
+        bool fastCHOCH = bullish ? m_structureAnalyzer.HasRecentBullishCISD(3)
+                                 : m_structureAnalyzer.HasRecentBearishCISD(3);
 
         int imbIdx = bullish ? m_imbalanceDetector.FindBestBullishImbalance()
                              : m_imbalanceDetector.FindBestBearishImbalance();
         bool hasFVGConfluence = (imbIdx >= 0);
 
-        double score = 0.50 + turtleSoup.confidence * 0.15;
-        if(structureAligned) score += 0.10;
-        if(hasFVGConfluence) score += 0.08;
+        double score = 0.58 + turtleSoup.confidence * 0.15;
+        if(structureAligned) score += 0.08;
+        if(hasFVGConfluence) score += 0.07;
         if(fastCHOCH) score += 0.07;
         confidence = MathMin(0.95, score);
 

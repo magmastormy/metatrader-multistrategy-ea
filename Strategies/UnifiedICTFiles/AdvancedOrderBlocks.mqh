@@ -57,13 +57,14 @@ struct SAdvancedOrderBlock
     datetime firstTestedTime;   // first entry into the OB zone
     double mitigationLevel; // below bottom (bullish OB) / above top (bearish OB)
     bool shadowUsedForSL;   // true when the OB wick extends the mitigation level
+    datetime activatedTime; // for breaker blocks, time of the structural break that flipped polarity
 
     SAdvancedOrderBlock() : type(OB_NONE), time(0), top(0), bottom(0), open(0), close(0),
                            midpoint(0), isValidated(false), isMitigated(false), isTested(false),
                            testCount(0), bodySize(0), range(0), bodyPercent(0), strength(0.5),
                            timeframe(PERIOD_CURRENT), atSupportResistance(false), hasImbalance(false),
                            ce(0), isFresh(true), timesRejected(0), firstTestedTime(0),
-                           mitigationLevel(0), shadowUsedForSL(false) {}
+                           mitigationLevel(0), shadowUsedForSL(false), activatedTime(0) {}
 };
 
 class CAdvancedOrderBlockDetector
@@ -188,20 +189,102 @@ void CAdvancedOrderBlockDetector::ScanForOrderBlocks(int lookback)
         m_obCount++;
     }
 
-    SAdvancedOrderBlock bullBreaker;
-    if(DetectBullishBreakerBlock(bullBreaker))
+    // Scan recent swing-based breaker blocks (up to 3 per side so an active older zone is preserved)
+    int bullBreakersAdded = 0;
+    for(int sh = 4; sh < 80 && bullBreakersAdded < 3 && m_obCount < m_maxOBs; sh++)
     {
-        ArrayResize(m_orderBlocks, m_obCount + 1);
-        m_orderBlocks[m_obCount] = bullBreaker;
-        m_obCount++;
+        double h = iHigh(m_symbol, m_timeframe, sh);
+        if(h > iHigh(m_symbol, m_timeframe, sh-1) && h > iHigh(m_symbol, m_timeframe, sh+1) &&
+           h > iHigh(m_symbol, m_timeframe, sh-2) && h > iHigh(m_symbol, m_timeframe, sh+2))
+        {
+            // Bullish breaker = a bearish/down-close candle or swing high that capped a prior drop,
+            // then got broken upward by a later closed bar (turning failed resistance into support).
+            int breakBar = -1;
+            for(int b = sh - 1; b >= 1; b--)
+            {
+                if(iClose(m_symbol, m_timeframe, b) > h)
+                {
+                    breakBar = b;
+                    break;
+                }
+            }
+            if(breakBar < 1) continue;
+
+            // Find the last bearish (or largest) candle in the swing-high cluster
+            int breakerCandle = -1;
+            double bestBody = 0.0;
+            for(int k = MathMax(breakBar + 1, sh - 2); k <= sh + 2; k++)
+            {
+                double o = iOpen(m_symbol, m_timeframe, k);
+                double c = iClose(m_symbol, m_timeframe, k);
+                double body = MathAbs(c - o);
+                if(c < o && body > bestBody) { bestBody = body; breakerCandle = k; }
+            }
+            if(breakerCandle < 0) breakerCandle = sh;
+
+            SAdvancedOrderBlock bb;
+            bb.type = OB_BREAKER_BULL;
+            bb.time = iTime(m_symbol, m_timeframe, breakerCandle);
+            bb.activatedTime = iTime(m_symbol, m_timeframe, breakBar);
+            bb.top = iHigh(m_symbol, m_timeframe, breakerCandle);
+            bb.bottom = iLow(m_symbol, m_timeframe, breakerCandle);
+            bb.midpoint = (bb.top + bb.bottom) / 2.0;
+            bb.ce = bb.midpoint;
+            bb.strength = 0.80;
+            bb.timeframe = m_timeframe;
+            ArrayResize(m_orderBlocks, m_obCount + 1);
+            m_orderBlocks[m_obCount] = bb;
+            m_obCount++;
+            bullBreakersAdded++;
+        }
     }
 
-    SAdvancedOrderBlock bearBreaker;
-    if(DetectBearishBreakerBlock(bearBreaker))
+    int bearBreakersAdded = 0;
+    for(int sl = 4; sl < 80 && bearBreakersAdded < 3 && m_obCount < m_maxOBs; sl++)
     {
-        ArrayResize(m_orderBlocks, m_obCount + 1);
-        m_orderBlocks[m_obCount] = bearBreaker;
-        m_obCount++;
+        double l = iLow(m_symbol, m_timeframe, sl);
+        if(l < iLow(m_symbol, m_timeframe, sl-1) && l < iLow(m_symbol, m_timeframe, sl+1) &&
+           l < iLow(m_symbol, m_timeframe, sl-2) && l < iLow(m_symbol, m_timeframe, sl+2))
+        {
+            // Bearish breaker = a bullish/up-close candle or swing low that supported a prior rally,
+            // then got broken downward by a later closed bar (turning failed support into resistance).
+            int breakBar = -1;
+            for(int b = sl - 1; b >= 1; b--)
+            {
+                if(iClose(m_symbol, m_timeframe, b) < l)
+                {
+                    breakBar = b;
+                    break;
+                }
+            }
+            if(breakBar < 1) continue;
+
+            int breakerCandle = -1;
+            double bestBody = 0.0;
+            for(int k = MathMax(breakBar + 1, sl - 2); k <= sl + 2; k++)
+            {
+                double o = iOpen(m_symbol, m_timeframe, k);
+                double c = iClose(m_symbol, m_timeframe, k);
+                double body = MathAbs(c - o);
+                if(c > o && body > bestBody) { bestBody = body; breakerCandle = k; }
+            }
+            if(breakerCandle < 0) breakerCandle = sl;
+
+            SAdvancedOrderBlock bb;
+            bb.type = OB_BREAKER_BEAR;
+            bb.time = iTime(m_symbol, m_timeframe, breakerCandle);
+            bb.activatedTime = iTime(m_symbol, m_timeframe, breakBar);
+            bb.top = iHigh(m_symbol, m_timeframe, breakerCandle);
+            bb.bottom = iLow(m_symbol, m_timeframe, breakerCandle);
+            bb.midpoint = (bb.top + bb.bottom) / 2.0;
+            bb.ce = bb.midpoint;
+            bb.strength = 0.80;
+            bb.timeframe = m_timeframe;
+            ArrayResize(m_orderBlocks, m_obCount + 1);
+            m_orderBlocks[m_obCount] = bb;
+            m_obCount++;
+            bearBreakersAdded++;
+        }
     }
 
     SAdvancedOrderBlock bullPropulsion;
@@ -574,51 +657,39 @@ bool CAdvancedOrderBlockDetector::DetectBearishOB(SAdvancedOrderBlock &ob)
 bool CAdvancedOrderBlockDetector::DetectBullishBreakerBlock(SAdvancedOrderBlock &ob)
 {
     int swingHighBar = FindMostRecentSwingHigh();
-    if(swingHighBar == -1) return false;
+    if(swingHighBar <= 1) return false;
 
-    double oldLow = FindOldLow(swingHighBar + 1, swingHighBar + 50);
-    if(oldLow == 0) return false;
-
-    bool oldLowBroken = false;
-    for(int i = swingHighBar - 1; i >= 0; i--)
+    double swingHighPrice = iHigh(m_symbol, m_timeframe, swingHighBar);
+    int breakBar = -1;
+    for(int i = swingHighBar - 1; i >= 1; i--)
     {
-        double close = iClose(m_symbol, m_timeframe, i);
-        if(close < oldLow)
+        if(iClose(m_symbol, m_timeframe, i) > swingHighPrice)
         {
-            oldLowBroken = true;
+            breakBar = i;
             break;
         }
     }
-
-    if(!oldLowBroken) return false;
+    if(breakBar < 1) return false;
 
     int breakerCandle = -1;
-    double bestBody = 0;
-
-    for(int i = swingHighBar - 3; i <= swingHighBar + 3; i++)
+    double bestBody = 0.0;
+    for(int i = MathMax(breakBar + 1, swingHighBar - 2); i <= swingHighBar + 2; i++)
     {
-        if(i <= 0) continue;  // exclude the forming bar from breaker candidacy
-
         double open = iOpen(m_symbol, m_timeframe, i);
         double close = iClose(m_symbol, m_timeframe, i);
-
-        if(close <= open) continue; // Must be bullish
-
-        double body = close - open;
-        if(body > bestBody)
-        {
-            bestBody = body;
-            breakerCandle = i;
-        }
+        if(close >= open) continue;
+        double body = open - close;
+        if(body > bestBody) { bestBody = body; breakerCandle = i; }
     }
-
-    if(breakerCandle == -1) return false;
+    if(breakerCandle == -1) breakerCandle = swingHighBar;
 
     ob.type = OB_BREAKER_BULL;
     ob.time = iTime(m_symbol, m_timeframe, breakerCandle);
+    ob.activatedTime = iTime(m_symbol, m_timeframe, breakBar);
     ob.top = iHigh(m_symbol, m_timeframe, breakerCandle);
     ob.bottom = iLow(m_symbol, m_timeframe, breakerCandle);
     ob.midpoint = (ob.top + ob.bottom) / 2.0;
+    ob.ce = ob.midpoint;
     ob.strength = 0.80;
     ob.timeframe = m_timeframe;
 
@@ -628,51 +699,39 @@ bool CAdvancedOrderBlockDetector::DetectBullishBreakerBlock(SAdvancedOrderBlock 
 bool CAdvancedOrderBlockDetector::DetectBearishBreakerBlock(SAdvancedOrderBlock &ob)
 {
     int swingLowBar = FindMostRecentSwingLow();
-    if(swingLowBar == -1) return false;
+    if(swingLowBar <= 1) return false;
 
-    double oldHigh = FindOldHigh(swingLowBar + 1, swingLowBar + 50);
-    if(oldHigh == 0) return false;
-
-    bool oldHighBroken = false;
-    for(int i = swingLowBar - 1; i >= 0; i--)
+    double swingLowPrice = iLow(m_symbol, m_timeframe, swingLowBar);
+    int breakBar = -1;
+    for(int i = swingLowBar - 1; i >= 1; i--)
     {
-        double close = iClose(m_symbol, m_timeframe, i);
-        if(close > oldHigh)
+        if(iClose(m_symbol, m_timeframe, i) < swingLowPrice)
         {
-            oldHighBroken = true;
+            breakBar = i;
             break;
         }
     }
-
-    if(!oldHighBroken) return false;
+    if(breakBar < 1) return false;
 
     int breakerCandle = -1;
-    double bestBody = 0;
-
-    for(int i = swingLowBar - 3; i <= swingLowBar + 3; i++)
+    double bestBody = 0.0;
+    for(int i = MathMax(breakBar + 1, swingLowBar - 2); i <= swingLowBar + 2; i++)
     {
-        if(i <= 0) continue;  // exclude the forming bar from breaker candidacy
-
         double open = iOpen(m_symbol, m_timeframe, i);
         double close = iClose(m_symbol, m_timeframe, i);
-
-        if(close >= open) continue; // Must be bearish
-
-        double body = open - close;
-        if(body > bestBody)
-        {
-            bestBody = body;
-            breakerCandle = i;
-        }
+        if(close <= open) continue;
+        double body = close - open;
+        if(body > bestBody) { bestBody = body; breakerCandle = i; }
     }
-
-    if(breakerCandle == -1) return false;
+    if(breakerCandle == -1) breakerCandle = swingLowBar;
 
     ob.type = OB_BREAKER_BEAR;
     ob.time = iTime(m_symbol, m_timeframe, breakerCandle);
+    ob.activatedTime = iTime(m_symbol, m_timeframe, breakBar);
     ob.top = iHigh(m_symbol, m_timeframe, breakerCandle);
     ob.bottom = iLow(m_symbol, m_timeframe, breakerCandle);
     ob.midpoint = (ob.top + ob.bottom) / 2.0;
+    ob.ce = ob.midpoint;
     ob.strength = 0.80;
     ob.timeframe = m_timeframe;
 
@@ -1068,13 +1127,14 @@ bool CAdvancedOrderBlockDetector::CheckMitigation(SAdvancedOrderBlock &ob)
 
     ob.mitigationLevel = isBullishOB ? ob.bottom : ob.top;
 
-    // Walk forward from OB formation time
+    // Walk forward from OB activation time (for breakers, mitigation only counts AFTER the polarity-flipping break)
     // skip the forming bar (shift 0) - intrabar pokes were latching
     // isMitigated/isTested off unclosed candles.
+    datetime activeSince = (ob.activatedTime > ob.time) ? ob.activatedTime : ob.time;
     for(int i = 1; i < 200; i++)
     {
         datetime barTime = iTime(m_symbol, m_timeframe, i);
-        if(barTime <= ob.time) break;
+        if(barTime <= activeSince) break;
 
         double barHigh  = iHigh(m_symbol,  m_timeframe, i);
         double barLow   = iLow(m_symbol,   m_timeframe, i);
@@ -1211,7 +1271,8 @@ bool CAdvancedOrderBlockDetector::IsNearSupportLevel(double price)
 
 bool CAdvancedOrderBlockDetector::IsNearResistanceLevel(double price)
 {
-    double tolerance = 20 * SymbolInfoDouble(m_symbol, SYMBOL_POINT);
+    double tolerance = MathMax(20 * SymbolInfoDouble(m_symbol, SYMBOL_POINT),
+                               GetATRValue(14) * 0.25);
 
     double yesterdayHigh = iHigh(m_symbol, PERIOD_D1, 1);
     if(MathAbs(price - yesterdayHigh) < tolerance) return true;

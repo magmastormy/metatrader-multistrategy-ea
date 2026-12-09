@@ -155,7 +155,7 @@ public:
         // Injected through Init(); without it every trade would bypass risk validation
         m_riskManager = GetUnifiedRiskManager();
         if(m_riskManager == NULL)
-            Print("[VOLBREAK] WARNING: UnifiedRiskManager not provided - trades will bypass validation!");
+            Print("[VOLBREAK] WARNING: UnifiedRiskManager not provided - every setup will be rejected.");
 
         PrintFormat("[VOLBREAK] Initialized | BB(%d,%.1f) | ATR(%d) | Squeeze=%.0f%% | Vol=%.1fx | ATR_Exp=%.1fx",
                    m_bbPeriod, m_bbDeviation, m_atrPeriod,
@@ -243,11 +243,14 @@ public:
 
         double atrRatio = (avgATR > 0) ? (curATR / avgATR) : 1.0;
 
-        // BB width drives squeeze detection; bb buffers: count=2, start=1 -> newest is [1]
+        // BB width drives squeeze detection; bb buffers: count=2, start=1 -> [0]=shift 2 (pre-breakout), [1]=shift 1 (newest closed)
         double bbWidth = bbUpper[1] - bbLower[1];
         double bbWidthPercent = (bbMiddle[1] > 0) ? (bbWidth / bbMiddle[1]) : 0;
+        double prevBbWidth = bbUpper[0] - bbLower[0];
+        double prevBbWidthPercent = (bbMiddle[0] > 0) ? (prevBbWidth / bbMiddle[0]) : 0;
 
-        bool isInSqueeze = DetectSqueezeState(bbWidthPercent);
+        // A breakout candle expands BB width on bar 1, so check squeeze on either bar 1 or pre-breakout bar 2
+        bool isInSqueeze = DetectSqueezeState(bbWidthPercent) || DetectSqueezeState(prevBbWidthPercent);
 
         // Pass the newest closed-bar bands ([1]). Under SafeCopyBuffer's oldest-first
         // layout [0] is shift 2, which would test the breach against two-bars-old levels
@@ -270,8 +273,10 @@ public:
             return RejectSignal("VOLBREAK_LOW_CONFIDENCE");
         }
 
-        // Breakouts need ADX rising (volatility expanding); failure reversals are exempt
-        if(signal.entryType != VB_ENTRY_FAILURE_REVERSAL && !ADXRising())
+        // Plain breakouts need ADX rising or active trend (>= 18); squeeze/failure reversals are exempt from rising lag
+        if(signal.entryType != VB_ENTRY_FAILURE_REVERSAL &&
+           signal.entryType != VB_ENTRY_DOUBLE_SQUEEZE &&
+           !ADXRising())
         {
             return RejectSignal("VOLBREAK_ADX_NOT_RISING");
         }
@@ -281,6 +286,11 @@ public:
         double guardPoint = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
         long guardSpreadPoints = SymbolInfoInteger(m_symbol, SYMBOL_SPREAD);
         double guardSpread = (guardPoint > 0) ? (double)guardSpreadPoints * guardPoint : 0.0;
+        // Measure from the live fill side; the closed-bar entry reference can be stale.
+        signal.entryPrice = (signal.direction == TRADE_SIGNAL_BUY) ? SymbolInfoDouble(m_symbol, SYMBOL_ASK)
+                                                                   : SymbolInfoDouble(m_symbol, SYMBOL_BID);
+        if(signal.entryPrice <= 0.0)
+            return RejectSignal("VOLBREAK_NO_PRICE");
         if(!CSignalGuards::IsSignalTradable(signal.entryPrice, signal.stopLoss, signal.takeProfit, guardSpread))
             return RejectSignal("VOLBREAK_NOT_TRADABLE");
 
@@ -589,9 +599,8 @@ private:
         if(!SafeCopyBuffer(m_adxHandle, 0, 1, 2, adx))
             return false;
 
-        // SafeCopyBuffer lands oldest-first ([0]=shift 2, [1]=shift 1), so rising means
-        // the newer value is the larger one.
-        return adx[1] > adx[0];
+        // SafeCopyBuffer lands oldest-first ([0]=shift 2, [1]=shift 1), so rising or active expansion (>= 18) passes.
+        return (adx[1] > adx[0] || adx[1] >= 18.0);
     }
 
     // Retest confirmation: price broke the squeeze level and traded back to it

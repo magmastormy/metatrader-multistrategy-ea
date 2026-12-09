@@ -513,7 +513,7 @@ ENUM_TRADE_SIGNAL CStrategySupportResistance::GetSignal(double &confidence)
         double execPrice = (bestResult.signal == TRADE_SIGNAL_BUY)
                            ? SymbolInfoDouble(m_symbol, SYMBOL_ASK)
                            : SymbolInfoDouble(m_symbol, SYMBOL_BID);
-        if(execPrice <= 0.0) execPrice = bestResult.entryPrice;
+        if(execPrice <= 0.0) return RejectSignal("SR_NO_PRICE");
         if(!CSignalGuards::IsSignalTradable(execPrice, bestResult.stopLoss, bestResult.takeProfit1, spreadPrice))
             return RejectSignal("SR_NOT_TRADABLE");
         request.stopLossPips = (point > 0) ? MathAbs(execPrice - bestResult.stopLoss) / point : 0;

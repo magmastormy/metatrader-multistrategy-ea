@@ -130,7 +130,7 @@ SSRSignalResult CSRBounceStrategy::GetSignal()
         return result;
 
     double distance = MathAbs(price - nearestLevel.price);
-    double tolerance = (atr > 0) ? (atr * 0.20) : (15 * SymbolInfoDouble(m_symbol, SYMBOL_POINT));
+    double tolerance = (atr > 0) ? (atr * 0.35) : (25 * SymbolInfoDouble(m_symbol, SYMBOL_POINT));
 
     // Soft confluence scoring (0-100) replaces hard AND logic
     CSRSignalScorer scorer;
@@ -146,7 +146,7 @@ SSRSignalResult CSRBounceStrategy::GetSignal()
     scorer.AddMultipleTouches(nearestLevel.touches >= 3);                             // 10 pts
 
     if(!scorer.HasSignal())
-        return result;  // Score < 60 â†?no signal
+        return result;  // Below the HasSignal() threshold: no signal
 
     // Determine direction from rejection pattern
     bool isSupport = (price >= nearestLevel.price);
@@ -164,7 +164,7 @@ SSRSignalResult CSRBounceStrategy::GetSignal()
     else
         return result;  // No directional rejection candle
 
-    // Confidence from score (60-100 â†?0.60-1.00)
+    // Confidence from score (55-100 -> 0.55-1.00)
     result.confidence = scorer.GetScore() / 100.0;
     result.entryPrice = price;
 

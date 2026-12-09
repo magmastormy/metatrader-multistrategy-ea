@@ -335,7 +335,8 @@ public:
 
             const double tickVolume = (double)tick.volume;
             const long tickAge = (long)now - (long)tick.time;
-            if(tick.time <= 0 || tick.time_msc > 999 ||
+            // time_msc is the full epoch timestamp in milliseconds, not the sub-second remainder.
+            if(tick.time <= 0 || tick.time_msc <= 0 ||
                tickAge < -maxTickAgeSeconds || tickAge > maxTickAgeSeconds)
                 continue;
 

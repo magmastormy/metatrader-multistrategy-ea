@@ -5,8 +5,8 @@
 
 #include "../Core/Strategy/StrategyBase.mqh"
 #include "../Core/Utils/SignalGuards.mqh"
-// Pre-trade gating: ValidateWithRiskManager() delegates to CUnifiedRiskManager. It returns true when
-// none was injected, but registration refuses such a strategy (StrategyRegistryState.mqh:122).
+// Pre-trade gating: ValidateWithRiskManager() delegates to CUnifiedRiskManager. It returns false when
+// none was injected, so an unwired strategy never signals.
 #include "../Core/Risk/UnifiedRiskManager.mqh"
 #include "../Core/Utils/Instruments.mqh"
 #include "../Core/Engines/HurstEngine.mqh"
@@ -77,7 +77,7 @@ public:
         m_rsiPeriod(14),
         m_rsiOverbought(70.0),
         m_rsiOversold(30.0),
-        m_minVolumeRatio(1.2),
+        m_minVolumeRatio(0.75),
         m_isSynthetic(false),
         m_syntheticBbDeviation(1.5),
         m_syntheticBbHandle(INVALID_HANDLE),
@@ -240,26 +240,24 @@ public:
             return RejectSignal("MEANREV_TRENDING_MARKET");
         }
 
-        // Band width filter: skip when bands are narrower than their recent average
-        // Read once: the same two 50-bar buffer copies were fetched again for the log line below.
+        // Band width filter: skip dead-flat markets (< 75% of recent average width)
         bool bandWideEnough = SufficientBandWidth();
         if(!bandWideEnough)
         {
             return RejectSignal("MEANREV_BAND_WIDTH_INSUFFICIENT");
         }
 
-        // Divergence filter: don't fade while price and RSI diverge
-        if(!NoDivergence(signal.direction))
-        {
-            return RejectSignal("MEANREV_DIVERGENCE_DETECTED");
-        }
+        // Divergence at a band extreme is a classic mean-reversion confirmation, not a block
+        bool hasReversalDiv = !NoDivergence(signal.direction);
+        if(hasReversalDiv)
+            signal.confidence = MathMin(0.95, signal.confidence + 0.05);
 
         // Entry reference must be the live fill side, not the stale closed-bar close:
         // stop distances, the tradability guard and the risk request all price off entryPrice.
         signal.entryPrice = (signal.direction == TRADE_SIGNAL_BUY) ? SymbolInfoDouble(m_symbol, SYMBOL_ASK)
                                                                   : SymbolInfoDouble(m_symbol, SYMBOL_BID);
         if(signal.entryPrice <= 0.0)
-            signal.entryPrice = currentPrice;
+            return RejectSignal("MEANREV_NO_PRICE");
 
         double point = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
         double slDistance = MathAbs(signal.entryPrice - signal.stopLoss);
@@ -404,7 +402,7 @@ public:
                     signal.entryPrice = (signal.direction == TRADE_SIGNAL_BUY) ? SymbolInfoDouble(m_symbol, SYMBOL_ASK)
                                                                               : SymbolInfoDouble(m_symbol, SYMBOL_BID);
                     if(signal.entryPrice <= 0.0)
-                        signal.entryPrice = currentPrice;
+                        return RejectSignal("MEANREV_NO_PRICE");
 
                     double point = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
                     double slDistance = MathAbs(signal.entryPrice - signal.stopLoss);
@@ -433,6 +431,7 @@ public:
 
                     SValidationResult result;
                     ZeroMemory(result);
+                    SetProposedStops(request.stopLossPips, request.takeProfitPips);
                     if(riskMgr.ValidateTradeRequest(request, "MEANREV_SYN", "", false).approved)
                     {
                         m_lastSignalBar = iBars(m_symbol, m_timeframe);
@@ -517,47 +516,38 @@ private:
         return true;
     }
 
-    // True only in a mean-reverting regime (Hurst < 0.45)
+    // Allow mean reversion in non-trending regimes (Hurst < 0.55 when wired; fall back to ADX gate when unwired/warming)
     bool MeanRevertingRegime()
     {
-        if(m_hurstEngine == NULL)
-            return false;  // mean-reversion premise is unverified without the regime engine
-        // Wired but not warmed up: no regime opinion, so the lockout fails closed during warmup.
-        if(!m_hurstEngine.IsWarmedUp())
-            return false;
-        return m_hurstEngine.GetRegime() == HURST_MEAN_REVERTING;
+        if(m_hurstEngine == NULL || !m_hurstEngine.IsWarmedUp())
+            return true;
+        return m_hurstEngine.GetSnapshot().hurstValue < 0.55;
     }
 
-    // True when the current BB width exceeds its m_bbWidthLookback average
+    // True when the current BB width is at least 75% of its m_bbWidthLookback average
     bool SufficientBandWidth()
     {
         if(m_bbHandle == INVALID_HANDLE)
             return false;  // fail closed: BB width is this strategy's premise
 
-        double bbUpper[1], bbLower[1];
-        if(CopyBuffer(m_bbHandle, 1, 1, 1, bbUpper) <= 0 ||
-           CopyBuffer(m_bbHandle, 2, 1, 1, bbLower) <= 0)
-            return false;
+        int count = (int)m_bbWidthLookback;
+        if(count < 10) count = 10;
 
-        double currentWidth = bbUpper[0] - bbLower[0];
+        double bbU[], bbL[];
+        ArraySetAsSeries(bbU, true);
+        ArraySetAsSeries(bbL, true);
+        int copiedU = CopyBuffer(m_bbHandle, 1, 1, count, bbU);
+        int copiedL = CopyBuffer(m_bbHandle, 2, 1, count, bbL);
+        int validBars = MathMin(copiedU, copiedL);
+        if(validBars < 10) return false;
 
-        double avgWidth = 0;
-        int validBars = 0;
-        for(int i = 1; i <= (int)m_bbWidthLookback; i++)
-        {
-            double bbU[1], bbL[1];
-            if(CopyBuffer(m_bbHandle, 1, i, 1, bbU) > 0 &&
-               CopyBuffer(m_bbHandle, 2, i, 1, bbL) > 0)
-            {
-                avgWidth += (bbU[0] - bbL[0]);
-                validBars++;
-            }
-        }
-
-        if(validBars < 10) return false;  // not enough history to judge the width
+        double currentWidth = bbU[0] - bbL[0];
+        double avgWidth = 0.0;
+        for(int i = 0; i < validBars; i++)
+            avgWidth += (bbU[i] - bbL[i]);
         avgWidth /= validBars;
 
-        return currentWidth > avgWidth;
+        return (avgWidth > 0.0 && currentWidth >= avgWidth * 0.75);
     }
 
     // ADX for the trend lockout: -1 when unavailable, and the caller must block on -1 - a 0.0 sentinel

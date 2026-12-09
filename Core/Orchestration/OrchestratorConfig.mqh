@@ -83,6 +83,7 @@ struct SOrchestratorConfig
     bool    enableOpeningRangeBreakout;
     bool    enableICTSessionGap;
     bool    enableICTStructureShift;
+    bool    enableVolatilityTrendPullback;
     ENUM_STRATEGY_INDEX singleStrategy;   // SI_NONE = all strategies; any SI_* = only that strategy runs
 
     // EA operating mode
@@ -128,6 +129,7 @@ struct SOrchestratorConfig
     double  weightOpeningRangeBreakout;
     double  weightICTSessionGap;
     double  weightICTStructureShift;
+    double  weightVolatilityTrendPullback;
 
     // AI Engine settings
     bool    enableAIMode;
@@ -326,6 +328,7 @@ struct SOrchestratorConfig
     double  minTrendStrength;
     double  maxVolatility;
     bool    enableStructureFilter;
+    bool    syntheticDriftOnly;
     bool    enableLiquidityFilter;
     int     dormancyStrikeBars;
     int     dormancyCooldownMinutes;
@@ -435,6 +438,7 @@ struct SOrchestratorConfig
         enableOpeningRangeBreakout = true;
         enableICTSessionGap = true;
         enableICTStructureShift = true;
+        enableVolatilityTrendPullback = true;
         singleStrategy = SI_NONE;
 
         eaMode = EA_MODE_HYBRID;
@@ -477,6 +481,7 @@ struct SOrchestratorConfig
         weightOpeningRangeBreakout = 1.7;
         weightICTSessionGap = 1.5;
         weightICTStructureShift = 1.6;
+        weightVolatilityTrendPullback = 1.8;
 
         enableAIMode = false;
         enableNeuralNetwork = false;
@@ -659,6 +664,7 @@ struct SOrchestratorConfig
         minTrendStrength = 50.0;
         maxVolatility = 3.0;
         enableStructureFilter = true;
+        syntheticDriftOnly = false;
         enableLiquidityFilter = true;
         dormancyStrikeBars = 3;
         dormancyCooldownMinutes = 30;

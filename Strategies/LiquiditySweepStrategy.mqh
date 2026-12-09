@@ -88,16 +88,24 @@ private:
     {
         levelCount = 0;
         ArrayResize(levels, 20);
+        if(currentPrice <= 0.0) return;
 
         double point = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
-        // Pip size follows the broker's digit convention: odd digit counts (3/5-digit FX)
-        // quote pips at point*10, even counts (2/4-digit and most synthetics) at point.
-        // The old point*10 was wrong by 10x on even-digit instruments.
         long digits = SymbolInfoInteger(m_symbol, SYMBOL_DIGITS);
-        double pipValue = point * ((digits % 2 == 1) ? 10.0 : 1.0);
-        double roundSpacing = m_roundNumberPips * pipValue;
+        double roundSpacing = 0.0;
 
-        if(roundSpacing <= 0) return;
+        if(digits == 5 || digits == 3)
+        {
+            double pipValue = point * 10.0;
+            roundSpacing = m_roundNumberPips * pipValue;
+        }
+        else
+        {
+            // Magnitude-scaled grid for indices/synthetics (digits==2, price in hundreds/thousands)
+            roundSpacing = MathPow(10.0, MathFloor(MathLog10(currentPrice)) - 1.0);
+        }
+
+        if(roundSpacing <= 0.0) return;
 
         double startLevel = MathFloor(currentPrice / roundSpacing) * roundSpacing;
 
@@ -115,34 +123,35 @@ private:
     bool DetectSweep(double level, bool isHighLevel,
                      double high, double low, double close, double atr)
     {
-        double threshold = m_sweepThresholdATR * atr;
-        if(threshold <= 0) return false;
+        double maxWick = m_sweepThresholdATR * atr;
+        double minWick = 0.04 * atr;
+        if(maxWick <= 0) return false;
 
         if(isHighLevel)
         {
             // Sweep above: wick pierces the level, close returns below it; a pierce past the ATR cap is a breakout
             double wickAbove = high - level;
-            return (wickAbove > 0 && wickAbove <= threshold && close < level);
+            return (wickAbove >= minWick && wickAbove <= maxWick && close < level);
         }
         else
         {
             // Sweep below: mirror rule - wick pierces from underneath, close returns above
             double wickBelow = level - low;
-            return (wickBelow > 0 && wickBelow <= threshold && close > level);
+            return (wickBelow >= minWick && wickBelow <= maxWick && close > level);
         }
     }
 
     double ComputeConfidence(double sweepWick, double atr, double close,
                               double entryPrice, ENUM_LIQUIDITY_LEVEL_TYPE levelType)
     {
-        double confidence = 0.5;
+        double confidence = 0.58;
 
         double wickRatio = sweepWick / MathMax(1e-10, atr);
-        confidence += MathMin(0.2, wickRatio * 0.3);
+        confidence += MathMin(0.16, wickRatio * 0.25);
 
         double bodyRange = MathAbs(close - entryPrice);
         if(bodyRange > 0 && atr > 0)
-            confidence += MathMin(0.1, (bodyRange / atr) * 0.1);
+            confidence += MathMin(0.10, (bodyRange / atr) * 0.12);
 
         switch(levelType)
         {
@@ -183,32 +192,51 @@ private:
         if(copied < 10) return false;
 
         double point = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
-        double tolerance = m_equalLevelTolerance * point;
+        double curBid = SymbolInfoDouble(m_symbol, SYMBOL_BID);
+        double tolerance = MathMax(m_equalLevelTolerance * point, curBid * 0.00015);
 
-        // equal highs = two highs within `tolerance` (points) and 5-29 bars apart
-        for(int i = 0; i < copied - 5; i++)
+        // Find the most recent un-broken equal highs/lows pair (checking bars 1..copied-1)
+        for(int i = 1; i < copied - 5; i++)
         {
-            for(int j = i + 5; j < MathMin(i + 30, copied); j++)
+            for(int j = i + 4; j < MathMin(i + 30, copied); j++)
             {
                 if(MathAbs(rates[i].high - rates[j].high) < tolerance)
                 {
-                    equalHigh = MathMax(rates[i].high, rates[j].high);
-                    hasEqualHigh = true;
-                    break;
+                    double candidate = MathMax(rates[i].high, rates[j].high);
+                    bool alreadyBroken = false;
+                    for(int k = 1; k < i; k++)
+                    {
+                        if(rates[k].close > candidate) { alreadyBroken = true; break; }
+                    }
+                    if(!alreadyBroken)
+                    {
+                        equalHigh = candidate;
+                        hasEqualHigh = true;
+                        break;
+                    }
                 }
             }
             if(hasEqualHigh) break;
         }
 
-        for(int i = 0; i < copied - 5; i++)
+        for(int i = 1; i < copied - 5; i++)
         {
-            for(int j = i + 5; j < MathMin(i + 30, copied); j++)
+            for(int j = i + 4; j < MathMin(i + 30, copied); j++)
             {
                 if(MathAbs(rates[i].low - rates[j].low) < tolerance)
                 {
-                    equalLow = MathMin(rates[i].low, rates[j].low);
-                    hasEqualLow = true;
-                    break;
+                    double candidate = MathMin(rates[i].low, rates[j].low);
+                    bool alreadyBroken = false;
+                    for(int k = 1; k < i; k++)
+                    {
+                        if(rates[k].close < candidate) { alreadyBroken = true; break; }
+                    }
+                    if(!alreadyBroken)
+                    {
+                        equalLow = candidate;
+                        hasEqualLow = true;
+                        break;
+                    }
                 }
             }
             if(hasEqualLow) break;
@@ -219,11 +247,11 @@ private:
 
 public:
     CLiquiditySweepStrategy() :
-        CStrategyBase("LiquiditySweep", 0),
-        m_sweepThresholdATR(0.3),
+        CStrategyBase("Liquidity Sweep", 0),
+        m_sweepThresholdATR(1.0),
         m_atrPeriod(14),
         m_lookbackBars(100),
-        m_sweepMinConfidence(0.6),
+        m_sweepMinConfidence(0.60),
         m_equalLevelTolerance(10),
         m_roundNumberPips(50),
         m_atrHandle(INVALID_HANDLE),
@@ -485,22 +513,24 @@ public:
         SLiquiditySweepSignal sig = GetSignal();
         confidence = sig.confidence;
         m_lastDecisionReasonTag = sig.reason;
-        if(sig.direction != TRADE_SIGNAL_NONE && sig.entryPrice > 0)
+        if(sig.direction != TRADE_SIGNAL_NONE)
         {
+            // Measure from the live fill side; the closed-bar entry reference can be stale.
+            sig.entryPrice = (sig.direction == TRADE_SIGNAL_BUY) ? SymbolInfoDouble(m_symbol, SYMBOL_ASK)
+                                                                 : SymbolInfoDouble(m_symbol, SYMBOL_BID);
             double point = SymbolInfoDouble(m_symbol, SYMBOL_POINT);
             long spreadPoints = SymbolInfoInteger(m_symbol, SYMBOL_SPREAD);
             double spreadPrice = (point > 0) ? (double)spreadPoints * point : 0.0;
 
-            if(!CSignalGuards::IsSignalTradable(sig.entryPrice, sig.stopLoss, sig.takeProfit, spreadPrice))
+            if(point <= 0.0 || !CSignalGuards::IsSignalTradable(sig.entryPrice, sig.stopLoss, sig.takeProfit, spreadPrice))
             {
                 LogRejectEvent("LIQ_SWEEP_NOT_TRADABLE");
                 confidence = 0.0;
                 return TRADE_SIGNAL_NONE;
             }
 
-            if(point > 0)
-                SetProposedStops(MathAbs(sig.entryPrice - sig.stopLoss) / point,
-                                 MathAbs(sig.takeProfit - sig.entryPrice) / point);
+            SetProposedStops(MathAbs(sig.entryPrice - sig.stopLoss) / point,
+                             MathAbs(sig.takeProfit - sig.entryPrice) / point);
         }
         return sig.direction;
     }

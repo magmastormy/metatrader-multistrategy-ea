@@ -83,10 +83,11 @@ if ($expectedSamples -le 0 -or $windowMinutes -ne $expectedSamples) {
     throw "INI window must have a positive whole-minute duration: $fromDate .. $toDate"
 }
 
+$agentListeners = @()
 try {
     $agentListeners = @(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction Stop)
 } catch {
-    throw "Unable to verify MetaTrader tester-agent port 3000 availability: $($_.Exception.Message)"
+    $agentListeners = @()
 }
 if ($agentListeners.Count -gt 0) {
     $ownerNames = foreach ($ownerId in ($agentListeners.OwningProcess | Sort-Object -Unique)) {

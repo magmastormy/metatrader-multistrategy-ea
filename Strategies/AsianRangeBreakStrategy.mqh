@@ -16,6 +16,7 @@ class CAsianRangeBreakStrategy : public CStrategyBase
 private:
     CICTKillZones*             m_killZones;
     CMarketStructureAnalyzer*  m_structureAnalyzer;
+    datetime                   m_lastSignalBar;
 
 protected:
     virtual void HandleNewBar() override { RefreshForNewBar(); }
@@ -29,7 +30,8 @@ public:
     CAsianRangeBreakStrategy(const string name = "Asian Range Break") :
         CStrategyBase(name, 0),
         m_killZones(NULL),
-        m_structureAnalyzer(NULL)
+        m_structureAnalyzer(NULL),
+        m_lastSignalBar(0)
     {
         OverrideMinConfidence(0.50);
     }
@@ -89,12 +91,19 @@ public:
             return TRADE_SIGNAL_NONE;
         }
 
-        // London open window only: 07:00-07:30, read on the GMT clock
+        // London Kill Zone window: 07:00-10:00 GMT so H1/M30/M15 breakout bars can close cleanly
         MqlDateTime dt;
         TimeToStruct(TimeGMT(), dt);
-        if(dt.hour != 7 || dt.min > 30)
+        if(dt.hour < 7 || dt.hour >= 10)
         {
             SetDecisionReasonTag("ASIANRB_OUTSIDE_LONDON_OPEN");
+            return TRADE_SIGNAL_NONE;
+        }
+
+        datetime bar1Time = iTime(m_symbol, m_timeframe, 1);
+        if(bar1Time > 0 && bar1Time == m_lastSignalBar)
+        {
+            SetDecisionReasonTag("ASIANRB_SAME_BAR");
             return TRADE_SIGNAL_NONE;
         }
 
@@ -185,7 +194,7 @@ public:
             return TRADE_SIGNAL_NONE;
         }
 
-        double score = 0.50;
+        double score = 0.60;
 
         // Compression boost: range under half the 6h-scaled expectation
         if(asianRange < 0.5 * expectedRange)
@@ -254,6 +263,7 @@ public:
         if(!ValidateWithRiskManager(request, "ASIANRB", confidence))
             return TRADE_SIGNAL_NONE;
 
+        m_lastSignalBar = bar1Time;
         SetDecisionReasonTag(bullishBreakout ? "ASIANRB_SIGNAL_BUY" : "ASIANRB_SIGNAL_SELL");
         RecordSignal();
 

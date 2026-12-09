@@ -256,12 +256,18 @@ public:
         // MTF agreement: the LTF signal must match the HTF direction and strength
         if(!IsHTFTrendConfirmed(bestEntry.direction))
             return RejectSignal("TREND_HTF_CONFLICT");
-        if(!MACDConfirmed(bestEntry.direction))
+
+        // Pullbacks naturally have decelerating MACD histogram until resumption; treat MACD as a
+        // confidence modifier on pullbacks and a hard gate only on crossover/continuation entries.
+        bool macdOk = MACDConfirmed(bestEntry.direction);
+        if(!macdOk && bestEntry.type != ENTRY_PULLBACK)
             return RejectSignal("TREND_MACD_MOMENTUM_MISALIGNED");
 
         // Confidence scales with the ADX position-size multiplier (0.85 to 1.0)
         double adxMult = m_adxSizing.GetPositionSizeMultiplier();
         confidence = MathMin(1.0, bestEntry.confidence * (0.85 + adxMult * 0.15));
+        if(bestEntry.type == ENTRY_PULLBACK)
+            confidence *= (macdOk ? 1.05 : 0.92);
 
         // EMA slope momentum: +10%
         if(m_signalEnhancer != NULL && m_signalEnhancer.HasEMAMomentum(bestEntry.direction))
@@ -292,7 +298,7 @@ public:
         double execPrice = (bestEntry.direction == TRADE_SIGNAL_BUY)
                            ? SymbolInfoDouble(m_symbol, SYMBOL_ASK)
                            : SymbolInfoDouble(m_symbol, SYMBOL_BID);
-        if(execPrice <= 0.0) execPrice = bestEntry.entryPrice;
+        if(execPrice <= 0.0) return RejectSignal("TREND_NO_PRICE");
         if(!CSignalGuards::IsSignalTradable(execPrice, bestEntry.stopLoss, bestEntry.takeProfit, guardSpread))
             return RejectSignal("TREND_NOT_TRADABLE");
 
@@ -368,7 +374,7 @@ private:
 
         // HTF must have sufficient trend strength — lower threshold for synthetics
         bool isSynthetic = (m_assetClassId >= 4 && m_assetClassId <= 8);
-        double htfThreshold = isSynthetic ? 20.0 : 25.0;
+        double htfThreshold = isSynthetic ? 18.0 : 20.0;
         if(htfADX < htfThreshold)
         {
             PrintFormat("[TREND-HTF] Rejected: Weak HTF trend (ADX=%.1f < %.1f, %s)",

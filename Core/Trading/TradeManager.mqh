@@ -109,6 +109,8 @@ private:
     MqlTradeResult m_lastTradeResult;        // Result of the last trade operation
     double m_lastRequestedPrice;             // Last market price used for submit
     double m_lastRequestedStopLoss;          // Last SL sent to broker
+    string m_marketClosedSymbols[];          // symbols whose last close was refused as market closed
+    long   m_marketClosedTickMsc[];          // last tick time seen at that refusal
     double m_lastRequestedTakeProfit;        // Last TP sent to broker
     STradeExecutionReceipt m_lastExecutionReceipt;
     bool m_lastSubmissionAttempted;
@@ -527,6 +529,8 @@ public:
     double NormalizePrice(const string symbol, const double price);
     double NormalizeVolume(const string symbol, const double volume);
     double CalculateStopLoss(const string symbol, const ENUM_ORDER_TYPE orderType, const double price, const double stopLossPips);
+    // True while the last close attempt on this symbol hit a closed market and no tick has arrived since.
+    bool IsCloseDeferred(const string symbolName) const;
     double CalculateTakeProfit(const string symbol, const ENUM_ORDER_TYPE orderType, const double price, const double takeProfitPips);
     ulong GetLastTicket() const { return (m_lastTradeResult.order > 0) ? m_lastTradeResult.order : m_trade.ResultOrder(); }
     double GetLastRequestedPrice() const { return m_lastRequestedPrice; }
@@ -544,6 +548,7 @@ public:
 private:
     bool NormalizeAndValidateStops(const string symbol, const ENUM_ORDER_TYPE orderType, const double price, const double tp, double &slOut, double &tpOut, string &errorMsg);
     double GetCurrentExecutionPrice(const string symbolName, const ENUM_ORDER_TYPE orderType);
+    void RememberMarketClosed(const string symbolName);
     CTrade* GetSymbolTrade(const string symbol);
 public:
     double GetMinimumStopDistance(const string symbolName);
@@ -660,6 +665,38 @@ bool CTradeManager::MoveToBreakeven(const ulong ticket, const double buffer)
     return true;
 }
 
+bool CTradeManager::IsCloseDeferred(const string symbolName) const
+{
+    for(int i = ArraySize(m_marketClosedSymbols) - 1; i >= 0; i--)
+    {
+        if(m_marketClosedSymbols[i] != symbolName)
+            continue;
+        // A new tick means the market may be open again. An unreadable tick never defers a close.
+        MqlTick tick;
+        return (SymbolInfoTick(symbolName, tick) && tick.time_msc == m_marketClosedTickMsc[i]);
+    }
+    return false;
+}
+
+void CTradeManager::RememberMarketClosed(const string symbolName)
+{
+    MqlTick tick;
+    if(!SymbolInfoTick(symbolName, tick))
+        return;
+    int count = ArraySize(m_marketClosedSymbols);
+    int slot = 0;
+    while(slot < count && m_marketClosedSymbols[slot] != symbolName)
+        slot++;
+    if(slot == count)
+    {
+        if(ArrayResize(m_marketClosedSymbols, count + 1) != count + 1 ||
+           ArrayResize(m_marketClosedTickMsc, count + 1) != count + 1)
+            return;
+        m_marketClosedSymbols[slot] = symbolName;
+    }
+    m_marketClosedTickMsc[slot] = tick.time_msc;
+}
+
 bool CTradeManager::ClosePosition(const ulong ticket, const string reason)
 {
     if(!PositionSelectByTicket(ticket))
@@ -683,6 +720,10 @@ bool CTradeManager::ClosePosition(const ulong ticket, const string reason)
         return false;
     }
 
+    // The broker already answered "market closed" and nothing has ticked since: do not resend.
+    if(IsCloseDeferred(localSymbol))
+        return false;
+
     ENUM_ORDER_TYPE orderType = (ENUM_ORDER_TYPE)m_positionInfo.Type();
     double volume = m_positionInfo.Volume();
     double profit = m_positionInfo.Profit();
@@ -705,6 +746,8 @@ bool CTradeManager::ClosePosition(const ulong ticket, const string reason)
 
     if(PositionSelectByTicket(ticket))
     {
+        if(closeResult.retcode == TRADE_RETCODE_MARKET_CLOSED)
+            RememberMarketClosed(localSymbol);
         double remainingVolume = PositionGetDouble(POSITION_VOLUME);
         LogTradeOperation("CLOSE", localSymbol, orderType, volume, false,
                          StringFormat("Close not confirmed - retcode=%u remaining_volume=%.2f",
@@ -1499,7 +1542,7 @@ bool CTradeManager::ValidateFinalExecution(const string symbolName,
     double actualRiskPercent = ((stopDistance / tickSize) * tickValue * volume / denominator) * 100.0;
     if(!MathIsValidNumber(actualRiskPercent) || actualRiskPercent > approvedRiskPercent + 0.000001)
     {
-        reason = StringFormat("Repriced stop risk %.4f%% exceeds approved %.4f%%",
+        reason = StringFormat("Repriced stop risk %.6f%% exceeds approved %.6f%%",
                               actualRiskPercent, approvedRiskPercent);
         return false;
     }

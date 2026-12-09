@@ -3,6 +3,74 @@
 Batch 300 and later, newest first. Batches 299 and earlier are archived - see the pointer table at the bottom
 of this file. `RUNS_AND_GAINS.md` holds the consolidated measured record; `REMAINING_WORK.md` holds what is open.
 
+## [Unreleased] - 2026-12-08 (strategy reliability pass)
+
+`sync_and_compile.ps1 -All`: 0 errors / 0 warnings, eight programs. One diagnostic week was backtested
+(2026.10.13-10.20, `Model=1`, 6 symbols, cold state). **It is signal-flow evidence, not a performance result**:
+`run_window.ps1` rejected every run for 10,077 of 10,080 heartbeat samples. The batch 300i figures below do not
+describe this tree.
+
+- Fixed the microstructure feed discarding every tick (`tick.time_msc > 999`, introduced in `e2e57e6`). OFI/VPIN
+  never warmed up, so every non-synthetic trade was vetoed. After the fix the three FX pairs filled 86 times;
+  before it, none. VPIN warm-up still delayed the first FX fill by 1-3 simulated days. **Batch 300f measured the
+  FX book as losing, and the default `InpSymbolsToTrade` still lists five FX pairs.**
+
+- Roster cap raised 25 -> 36: 23 indicator rows plus 5 AI rows did not fit under the old cap.
+- Added and wired `Volatility Trend Pullback` (`InpEnableVolatilityTrendPullback`, `InpWeightVolatilityTrendPullback`).
+- Loosened entry gates and softened base confidence multipliers across ICT/SMC, session, trend, breakout and
+  reversion rows. Mean Reversion now allows trading while the Hurst engine is unwired or warming up (the ADX
+  lockout still fails closed). A CHoCH now flips structure polarity immediately.
+- `CSignalGuards::IsSignalTradable` now rejects a missing entry/stop/target and a stop and target on the same
+  side of the entry.
+- A missing live quote rejects the setup instead of substituting a bar price; Momentum no longer invents a 1%
+  stop without ATR. Liquidity Sweep, Range Compression and Volatility Breakout measure stops from the live quote.
+- ICT Structure Shift displacement must point in the trade direction.
+- `TEST_PROFILE_ICT_SMC_SUITE` enables the ICT/SMC rows, not only Candlestick.
+
+### Per-strategy sweep tooling and execution fixes (later the same day)
+
+- New `Tools/run_strategy_sweep.ps1` + `Tools/analyze_strategy_sweep.py`: each strategy runs alone through the
+  tester (`InpSingleStrategy`, cold state, charts and `.set` backed up and restored) and writes its own journal,
+  trades, summary and verdict under `Tools/artifacts/sweeps/<name>/<strategy>/` (git-ignored), plus a
+  `SCOREBOARD.md`. It refuses to start if port 3000 is taken (the tester's local agent needs it) and treats a
+  run that did not finish as invalid, never as a result. See `Tools/README.md`.
+- `CalculateStopLoss` rounds the stop toward the entry. Rounding to the nearest price step could widen the stop
+  past the sized distance, and the final risk check then blocked 37-45% of orders. Blocks fell 315 -> 175 and
+  243 -> 194 on two windows; a residual ~1e-5 percentage-point excess still blocks some orders (cause not yet
+  found, likely a sizing/execution mismatch; the check stays fail-closed).
+- `CTradeManager::IsCloseDeferred`: after a `TRADE_RETCODE_MARKET_CLOSED` close failure the position is not
+  re-closed until a new tick arrives, so the max-hold exit no longer spams the weekend market.
+- New input `InpSyntheticDriftOnly` (default **false**): rejects Boom BUY and Crash SELL (`synthetic_counter_drift`).
+- Fixed the `[VALIDATOR-CONFIG]` log line printing its arguments in the wrong order.
+
+### Measured results (Model=1, M15, deposit 10000, cold; two weeks each; Crash/Boom 1000, V75, EURUSD, GBPUSD, USDJP)
+
+Single strategy, shipped gates, then with the quality floors relaxed in the tester only:
+
+| Strategy | 5-19 Oct before -> relaxed | 2-16 Nov before -> relaxed |
+|---|---|---|
+| Mean Reversion | -96 (11 trades) -> +117 (418) | +121 (8) -> +1,288 (359) |
+| RSI2 Pullback | +80 (6) -> +53 (55) | -45 (11) -> +197 (55) |
+| Daily Level Fade | -21 (5) -> +47 (10) | no trades -> +29 (3) |
+| NY Open Gap | +28, unchanged | -140, unchanged |
+
+Mean Reversion, RSI2 and Daily Level Fade are silenced by the post-consensus quality floor (a 0.65 strategy
+scores ~0.589 against a 0.612 floor). ICT Session Gap and Gap Continuation produced no signals in these windows.
+
+Full EA, net P&L (profit factor), same build except the named switch:
+
+| Window | before fixes | fixes only | + `InpSyntheticDriftOnly` | + lower gates | + Momentum |
+|---|---|---|---|---|---|
+| 7-21 Sep | +556 (1.30) | +623 (1.35) | +787 (1.39) | -79 (0.96) | +423 (1.20) |
+| 3-17 Aug | +248 (1.13) | +87 (1.05) | +714 (1.40) | +122 (1.06) | +271 (1.13) |
+| 5-19 Oct | n/a | +917 (1.50) | +929 (1.53) | n/a | n/a |
+| 2-16 Nov | n/a | -22 (0.99) | -365 (0.82) | n/a | n/a |
+
+Reading: the drift switch is positive in two windows and negative in November; almost all of its gain is one
+Boom week (Aug, +474). Lower gates lose on Sep and Momentum doubles drawdown (7.3% vs 3.5%). **None is
+justified as a default; all stay off.** Fixes-only vs before is mixed (+67 / -161) and path-dependent, so no
+performance claim is made for the fixes; they are correctness fixes. Each window is one 14-day sample.
+
 ## [Unreleased] - 2026-11-28 (batch 300i - cold re-baseline on the edited working tree)
 
 The tree measured here is the uncommitted working copy on top of `2324319` (143 files, +12,611/-17,676):

@@ -151,6 +151,23 @@ public:
         {
             stopLoss = price + (stopLossPips * point);
         }
+        else
+        {
+            return 0.0;
+        }
+
+        // Round TOWARD the entry. The lot was approved for exactly stopLossPips, and rounding to the
+        // nearest price step could widen the stop past it, which the final risk check then refuses.
+        double tickSize = SymbolInfoDouble(symbolParam, SYMBOL_TRADE_TICK_SIZE);
+        if(!MathIsValidNumber(tickSize) || tickSize <= 0.0)
+            tickSize = point;
+        if(tickSize > 0.0 && stopLoss > 0.0)
+        {
+            double steps = stopLoss / tickSize;
+            // The 1e-6 step absorbs binary noise on values that already sit on a price step.
+            steps = (orderType == ORDER_TYPE_BUY) ? MathCeil(steps - 1e-6) : MathFloor(steps + 1e-6);
+            stopLoss = steps * tickSize;
+        }
 
         return NormalizePrice(symbolParam, stopLoss);
     }

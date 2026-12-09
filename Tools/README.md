@@ -4,6 +4,28 @@ This directory contains backtest configurations, analysis scripts, measurement h
 
 ---
 
+## Per-strategy sweep
+
+`run_strategy_sweep.ps1` backtests every strategy on its own and writes a ranked `SCOREBOARD.md` plus one folder
+per strategy under `artifacts/sweeps/<name>/` (git-ignored). `analyze_strategy_sweep.py` builds the reports.
+Close MetaTrader first; a run of two simulated weeks on six symbols takes about 11 minutes per strategy.
+
+```powershell
+.\Tools\run_strategy_sweep.ps1
+.\Tools\run_strategy_sweep.ps1 -Strategies "Turtle Soup" -From 2026.11.02 -To 2026.11.16 -Name check
+```
+
+Rerunning with the same `-Name` skips finished strategies and retries invalid ones.
+
+Each folder holds `summary.md` (by symbol, side, exit, hour, confidence, and why signals were blocked),
+`trades.csv`, `activity.log`, the full `journal.log.gz` and the MT5 report.
+
+Read the results with these limits: each strategy trades alone with `InpSingleVoterFloor=0.50` (shipped: 0.70),
+Spike Hunter and the scalp engine are off, and one window is not proof. Statistical Arbitrage is not covered
+because it needs the Python bridge.
+
+---
+
 ## Backtest Configurations (`.ini` files)
 
 The `.ini` files are MetaTrader Strategy Tester configurations. Each represents a measured batch run documented in [RUNS_AND_GAINS.md](../RUNS_AND_GAINS.md) and [changelogs.md](../changelogs.md).

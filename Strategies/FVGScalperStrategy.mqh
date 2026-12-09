@@ -71,7 +71,7 @@ public:
 
                 // Risk manager comes from the base class; without it trades skip validation
                 if(GetUnifiedRiskManager() == NULL)
-                    Print("[FVG-SCALPER] WARNING: UnifiedRiskManager not provided - trades will bypass validation!");
+                    Print("[FVG-SCALPER] WARNING: UnifiedRiskManager not provided - every setup will be rejected.");
 
                 return true;
     }
@@ -105,52 +105,7 @@ public:
             return TRADE_SIGNAL_NONE;
         }
 
-        int bullIdx = m_imbalanceDetector.FindBestBullishImbalance();
-        int bearIdx = m_imbalanceDetector.FindBestBearishImbalance();
-
-        bool bullish = false;
-        SImbalance fvg;
-        bool foundFVG = false;
-
-        // When both directions have an FVG, the stronger one wins
-        if(bullIdx >= 0 && bearIdx >= 0)
-        {
-            SImbalance bullFVG, bearFVG;
-            m_imbalanceDetector.GetImbalance(bullIdx, bullFVG);
-            m_imbalanceDetector.GetImbalance(bearIdx, bearFVG);
-            if(bullFVG.strength >= bearFVG.strength)
-            {
-                fvg = bullFVG;
-                bullish = true;
-                foundFVG = true;
-            }
-            else
-            {
-                fvg = bearFVG;
-                bullish = false;
-                foundFVG = true;
-            }
-        }
-        else if(bullIdx >= 0)
-        {
-            m_imbalanceDetector.GetImbalance(bullIdx, fvg);
-            bullish = true;
-            foundFVG = true;
-        }
-        else if(bearIdx >= 0)
-        {
-            m_imbalanceDetector.GetImbalance(bearIdx, fvg);
-            bullish = false;
-            foundFVG = true;
-        }
-
-        if(!foundFVG)
-        {
-            SetDecisionReasonTag("FVG_SCALPER_NO_FVG_FOUND");
-            return TRADE_SIGNAL_NONE;
-        }
-
-        // Price must sit inside the FVG zone; read bar 1 (last closed bar), not the forming bar
+        // Price must tap/reclaim an unmitigated FVG on bar 1 (last closed bar)
         double close1 = iClose(m_symbol, m_timeframe, 1);
         double open1  = iOpen(m_symbol, m_timeframe, 1);
         double high1  = iHigh(m_symbol, m_timeframe, 1);
@@ -162,31 +117,60 @@ public:
             return TRADE_SIGNAL_NONE;
         }
 
-        bool priceInZone = (close1 >= fvg.bottom && close1 <= fvg.top);
-        if(!priceInZone)
+        // Evaluate all active FVGs that bar 1 actually tapped (instead of only checking one distant FVG)
+        bool bullish = false;
+        SImbalance fvg;
+        bool foundFVG = false;
+        double bestStrength = -1.0;
+
+        int imbCount = m_imbalanceDetector.GetImbalanceCount();
+        for(int i = 0; i < imbCount; i++)
         {
-            SetDecisionReasonTag("FVG_SCALPER_PRICE_OUTSIDE_FVG");
-            return TRADE_SIGNAL_NONE;
+            SImbalance cand;
+            if(!m_imbalanceDetector.GetImbalance(i, cand))
+                continue;
+            if(cand.hasRebalanced || !cand.isValid)
+                continue;
+
+            bool tapped = (high1 >= cand.bottom && low1 <= cand.top);
+            if(!tapped)
+                continue;
+
+            if(cand.isBullish)
+            {
+                // Bullish rejection from FVG: tapped zone and closed bullish above FVG bottom
+                bool bullRej = (close1 > open1) && (close1 >= cand.bottom) &&
+                               ((close1 - low1) > (high1 - close1) || close1 >= cand.midpoint);
+                if(!bullRej)
+                    continue;
+            }
+            else
+            {
+                // Bearish rejection from FVG: tapped zone and closed bearish below FVG top
+                bool bearRej = (close1 < open1) && (close1 <= cand.top) &&
+                               ((high1 - close1) > (close1 - low1) || close1 <= cand.midpoint);
+                if(!bearRej)
+                    continue;
+            }
+
+            if(cand.strength > bestStrength)
+            {
+                bestStrength = cand.strength;
+                fvg = cand;
+                bullish = cand.isBullish;
+                foundFVG = true;
+            }
         }
 
-        // Rejection candle = body beyond open with the dominant wick at least 2x the opposite one
-        bool bullishRejection = (close1 > open1) && ((close1 - low1) > 2.0 * (high1 - close1));
-        bool bearishRejection = (close1 < open1) && ((high1 - close1) > 2.0 * (close1 - low1));
-
-        if(bullish && !bullishRejection)
+        if(!foundFVG)
         {
-            SetDecisionReasonTag("FVG_SCALPER_NO_BULL_REJECTION");
-            return TRADE_SIGNAL_NONE;
-        }
-        if(!bullish && !bearishRejection)
-        {
-            SetDecisionReasonTag("FVG_SCALPER_NO_BEAR_REJECTION");
+            SetDecisionReasonTag("FVG_SCALPER_NO_FVG_TAP_REJECTION");
             return TRADE_SIGNAL_NONE;
         }
 
         ENUM_TRADE_SIGNAL signal = bullish ? TRADE_SIGNAL_BUY : TRADE_SIGNAL_SELL;
 
-        double score = m_baseScore;
+        double score = MathMax(0.62, m_baseScore + 0.07);
 
         // Structure alignment bonus: FVG direction matches market structure
         bool structureAligned = bullish ? m_structureAnalyzer.IsBullishStructure()

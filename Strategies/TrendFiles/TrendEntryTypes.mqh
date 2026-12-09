@@ -183,7 +183,11 @@ bool CTrendEntryTypes::HasBullishRejection()
     bool isEngulfing = (close2 < open2) && (close1 > open1) &&
                        (close1 > open2) && (open1 < close2);
 
-    return (isPinBar || isEngulfing);
+    double range = high1 - low1;
+    bool strongResume = (close1 > open1 && range > 0.0 && (body / range) >= 0.40 &&
+                         (close1 - low1) > (high1 - close1));
+
+    return (isPinBar || isEngulfing || strongResume);
 }
 
 bool CTrendEntryTypes::HasBearishRejection()
@@ -206,7 +210,11 @@ bool CTrendEntryTypes::HasBearishRejection()
     bool isEngulfing = (close2 > open2) && (close1 < open1) &&
                        (close1 < open2) && (open1 > close2);
 
-    return (isPinBar || isEngulfing);
+    double range = high1 - low1;
+    bool strongResume = (close1 < open1 && range > 0.0 && (body / range) >= 0.40 &&
+                         (high1 - close1) > (close1 - low1));
+
+    return (isPinBar || isEngulfing || strongResume);
 }
 
 bool CTrendEntryTypes::HasBullishMomentum()

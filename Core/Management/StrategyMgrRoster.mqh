@@ -117,7 +117,7 @@ public:
 
 CStrategyMgrRoster::CStrategyMgrRoster() :
     m_strategyCount(0),
-    m_maxStrategies(25)
+    m_maxStrategies(36)
 {
     ArrayResize(m_strategies, 0);
 }

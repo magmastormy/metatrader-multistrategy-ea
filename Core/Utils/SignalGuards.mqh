@@ -1,4 +1,4 @@
-// Local pre-trade guards: stop validity, reward-to-risk, and spread vs stop.
+// Local pre-trade guards: price presence, stop/target side, reward-to-risk, and spread vs stop.
 // Strategies call this from GetSignal() before emitting a signal so obviously
 // untradeable setups never reach the unified risk gate.
 //
@@ -15,6 +15,9 @@ public:
     static bool IsSignalTradable(double entry, double stop, double target, double spread,
                                  double minRR = 1.0, double maxSpreadRatio = 0.5)
     {
+        if(entry <= 0.0 || stop <= 0.0 || target <= 0.0)
+            return false;   // a missing price is never a measurable trade
+
         double stopDistance   = MathAbs(entry - stop);
         double targetDistance = MathAbs(target - entry);
 
@@ -22,6 +25,11 @@ public:
             return false;   // invalid stop: entry equals stop, or stop not set
         if(targetDistance <= 0.0)
             return false;   // invalid target: entry equals target, or target not set
+
+        // Stop and target must straddle the entry. If price has already run past either level,
+        // the distances above would flip it to the other side and trade a setup that is gone.
+        if((stop - entry) * (target - entry) >= 0.0)
+            return false;
 
         double rr = targetDistance / stopDistance;
         if(rr < minRR)

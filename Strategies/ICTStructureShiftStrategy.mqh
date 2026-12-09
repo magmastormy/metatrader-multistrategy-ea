@@ -55,8 +55,8 @@ public:
         CStrategyBase("ICT Structure Shift", 0),
         m_analyzerReady(false),
         m_atrPeriod(14),
-        m_breakMaxBarsAgo(2),
-        m_cisdMaxBarsAgo(3),
+        m_breakMaxBarsAgo(3),
+        m_cisdMaxBarsAgo(4),
         m_atrStopMult(1.2),
         m_rewardMultiple(2.0),
         m_atrHandle(INVALID_HANDLE),
@@ -86,7 +86,7 @@ public:
             PrintFormat("[ICTSHIFT] WARNING: structure analyzer failed to initialise for %s - row will stay silent.", symbol);
 
         if(GetUnifiedRiskManager() == NULL)
-            Print("[ICTSHIFT] WARNING: UnifiedRiskManager not provided - trades will bypass validation!");
+            Print("[ICTSHIFT] WARNING: UnifiedRiskManager not provided - every setup will be rejected.");
 
         return true;
     }
@@ -145,19 +145,21 @@ public:
         const bool bearish = m_structure.IsBearishStructure();
         if(!bullish && !bearish)
             return RejectSignal("ICTSHIFT_NO_STRUCTURE");
+        if(bullish == bearish)
+            return RejectSignal("ICTSHIFT_CONFLICT");
 
-        // Direction must agree with the structure the break happened in.
-        if(wasBos)
-        {
-            if(bullish == bearish)
-                return RejectSignal("ICTSHIFT_CONFLICT");
-        }
-        const bool isBuy = wasBos ? bullish : bearish;   // CHoCH trades the new side
+        // MarketStructureAnalyzer now sets isBullishStructure/isBearishStructure to the NEW polarity
+        // on both BOS and CHoCH, so direction is unambiguous.
+        const bool isBuy = bullish;
 
-        // Displacement confirmation: without it the break is a wick and the Turtle Soup row owns that.
-        const bool cisdOk = isBuy ? m_structure.HasRecentBullishCISD(m_cisdMaxBarsAgo)
-                                  : m_structure.HasRecentBearishCISD(m_cisdMaxBarsAgo);
-        if(!cisdOk)
+        // Displacement confirmation: either recent CISD candle shift OR >= 1.5 ATR 5-bar displacement
+        const bool hasCisd = isBuy ? m_structure.HasRecentBullishCISD(m_cisdMaxBarsAgo)
+                                   : m_structure.HasRecentBearishCISD(m_cisdMaxBarsAgo);
+        // DetectCISDDisplacement() measures size only, so require the same shift 1 vs 6 move to point our way.
+        const double close6 = iClose(m_symbol, m_timeframe, 6);
+        const bool hasDisp = m_structure.DetectCISDDisplacement() && close6 > 0.0 &&
+                             (isBuy ? (barClose[0] > close6) : (barClose[0] < close6));
+        if(!hasCisd && !hasDisp)
             return RejectSignal("ICTSHIFT_NO_CISD");
 
         const double stopDistance = atr[0] * m_atrStopMult;
@@ -165,7 +167,7 @@ public:
 
         double price = isBuy ? SymbolInfoDouble(m_symbol, SYMBOL_ASK) : SymbolInfoDouble(m_symbol, SYMBOL_BID);
         if(price <= 0.0)
-            price = barClose[0];
+            return RejectSignal("ICTSHIFT_NO_PRICE");
 
         const double stop = isBuy ? (price - stopDistance) : (price + stopDistance);
         const double target = isBuy ? (price + targetDistance) : (price - targetDistance);
@@ -177,12 +179,11 @@ public:
         if(!CSignalGuards::IsSignalTradable(price, stop, target, spreadPrice))
             return RejectSignal("ICTSHIFT_NOT_TRADABLE");
 
-        // A BOS is continuation in an established structure; a CHoCH is the harder call - the first
-        // break of a trend - so it is priced a little lower until the next BOS confirms it.
-        confidence = wasBos ? 0.62 : 0.58;
-        if(bullish == bearish) confidence += 0.04;   // trend confirmed in both directions' read
+        // A BOS is continuation in an established structure; a CHoCH is a fresh shift with displacement.
+        confidence = wasBos ? 0.66 : 0.64;
+        if(hasCisd && hasDisp) confidence += 0.08;
+        else if(hasCisd || hasDisp) confidence += 0.04;
         if(m_structure.GetConsecutiveBMS() >= 2) confidence += 0.04;
-        if(m_structure.DetectCISDDisplacement()) confidence += 0.04;
         confidence = MathMin(0.92, confidence);
 
         STradeValidationRequest request;
