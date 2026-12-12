@@ -3,6 +3,241 @@
 Batch 300 and later, newest first. Batches 299 and earlier are archived - see the pointer table at the bottom
 of this file. `RUNS_AND_GAINS.md` holds the consolidated measured record; `REMAINING_WORK.md` holds what is open.
 
+## [Unreleased] - 2026-12-11 (forex, one strategy at a time)
+
+Each strategy alone on EURUSD, AUDUSD, GBPUSD, USDJPY, GBPJPY, USDCHF, `Model=1`, $10,000, floor 0.50, current
+defaults (`fxs-jul` 07.06-08.03, `fxs-aug` 08.03-08.31). Net / PF; `*` = the 10% basket stop cut the run short.
+
+| strategy | July | August |
+|---|---|---|
+| Asian Range Break | -702 / 0.48 | -349 / 0.60 |
+| Daily Level Breakout | -436 / 0.77 | -567 / 0.68 |
+| Donchian Breakout | -528 / 0.75 | -772 / 0.64 |
+| EMA Ribbon Pullback | -907 / 0.47 * | -539 / 0.73 |
+| FVG Scalper | -1018 / 0.61 * | -898 / 0.66 * |
+| ICT Structure Shift | -832 / 0.71 * | -570 / 0.60 * |
+| Volatility Breakout | -1000 / 0.63 * | -750 / 0.70 * |
+| Volatility Trend Pullback | -940 / 0.59 * | -161 / 0.95 |
+| Liquidity Sweep | (see below) | -988 / 0.36 * |
+| Turtle Soup | (see below) | -843 / 0.61 * |
+| Opening Range Breakout | (see below) | -300 / 0.88 |
+
+Not rerun alone; forex trades taken from the 14-symbol single-strategy runs (net, July / August): Breaker Block
+-350 / -31, Candlestick -25 / -171, Range Compression -166 / +107, Opening Range Breakout -302 (July), Turtle Soup
+-449 (July), Liquidity Sweep -980 (July). Strategies with very few forex trades were not tested.
+
+- No strategy tested showed a forex gain in both months. Asian Range Break, positive in three earlier windows
+  (which partly produced the idea), lost in both (also on EURUSD, GBPUSD and USDJPY alone: -301 / -344). **The forex allowlist lead did not hold.**
+- Over the 4,588 forex-only trades: take profit 4% (avg +42), stop in profit 43% (avg +9.5), full stop 45%
+  (avg -18.9), closed by EA 8% (avg -3.6). See the exit test below.
+
+**Exit test**, Full EA, the six forex pairs only (`fxexit-def|off|atr-jul|aug`): current exits, no breakeven or
+trailing (`InpEnablePositionLifecycleManager=false`), and ATR exits (`InpLifecycleAtr*Mult` 1.5/3.0/1.5).
+Net / PF, whole window:
+
+| window | current | no breakeven/trail | ATR 1.5/3.0/1.5 |
+|---|---|---|---|
+| July | -654 / 0.66 | -583 / 0.68 | -696 / 0.69 |
+| August | -908 / 0.66 | -850 / 0.53 | -843 / 0.70 |
+
+All six runs tripped the 10% basket stop (07-15 to 07-17, 08-14 to 08-20). **Breakeven/trailing is not shown to be
+the cause.** Also measured on the 926 orders of the two current-exit runs: median stop 6.5 pips, spread 11% of the
+stop (mean 12%), median target 2.0x stop. 224 positions were closed by the signal-reversal exit (net -878, 25
+winners).
+
+**Signal-reversal exit off** (`InpEnableSignalReversalExit=false`, `fxexit-norev-jul|aug`), against the current-exit
+runs above. Net / PF, whole window: July -654 / 0.66 -> -674 / 0.69; August -908 / 0.66 -> -741 / 0.80. Over the days
+both were trading: July -654 -> -588, August -901 -> -430. Still losing, and both runs still tripped the basket stop.
+Mixed, so the default is unchanged; the effect on synthetic symbols was not measured.
+
+Noted while reviewing, not fixed:
+- `SRTradingStrategies.mqh:140` awards the EMA alignment points for either trend direction (S/R is off by default).
+- `PosLifecyclePyramid.mqh` sends added layers with no stop loss or target; the send checks would refuse them.
+  Pyramiding is off.
+- The ranging-regime breakeven asks for a stop at its own trigger price, so `ModifyPosition` refuses until price
+  moves further (5,720 refusals in `full1-aug14`; 668 positions, 128 of which closed at a loss). Cost not measured.
+
+## [Unreleased] - 2026-12-11 (three defaults switched on)
+
+`InpFitLotToApprovedRisk`, `InpBreakerFirstRetestOnly` and `InpCandleThreeBarOnly` now default to **true**, at the
+user's request after the combined full-EA test below. Set any of them to `false` for the previous behaviour. The
+other five revised entry rules stay off. This reduced losses and drawdown in the two tested months; it did not show
+the EA to be profitable. Earlier runs in this file that name no value for these inputs ran with them off.
+
+- No saved chart or tester profile on this machine held the old values on 2026-12-11.
+- Verification: three contract test files, 186 tests, all pass.
+
+## [Unreleased] - 2026-12-11 (lot fit and two entry rules together, full EA)
+
+`InpFitLotToApprovedRisk`, `InpCandleThreeBarOnly` and `InpBreakerFirstRetestOnly` all off (`full0-*14`) against
+all on (`full1-*14`). Full EA, 14 symbols, `Model=1`, $10,000, one run per arm.
+
+| window | off: trades / net / PF / DD | on: trades / net / PF / DD |
+|---|---|---|
+| 07.06-08.03 | 1444 / -939 / 0.71 / 10.1% | 1758 / -431 / 0.88 / 6.9% |
+| 08.03-08.31 | 1495 / -685 / 0.81 / 10.1% | 1587 / +140 / 1.04 / 6.1% |
+
+Both off arms tripped the basket equity stop (07-28, 08-28); neither on arm did. Over the days both arms were
+trading: July -939 -> -481 (PF 0.71 -> 0.85), August -685 -> +187 (PF 0.81 -> 1.05); symbols better / worse 8/6
+and 9/5.
+
+**Not shown to be profitable.** July still loses, and August without its five best trades is -325. Forex loses in all
+four runs (matching days: -652 -> -560 and -407 -> -387); synthetics go -287 -> +79 and -279 -> +574. The three
+switches were not separated here, so no single one is credited. Defaults unchanged.
+
+## [Unreleased] - 2026-12-10 (restart recovery of risk reservations restored)
+
+Commit `2b43165` had removed `CEAOrchestrator::RestoreAsyncRiskReservations()` and the startup check that called it
+in both EAs, so reservations for journaled, unresolved orders were not rebuilt after a restart.
+
+- Both restored. After journal replay, each unresolved intent gets its shared risk reservation back. **Behaviour
+  change:** if the replay is incomplete or a record is invalid, `OnInit` now returns `INIT_FAILED` and the EA does
+  not start. The Strategy Tester is unaffected (it neither writes nor replays the journal).
+- Three stale tests updated (heartbeat counters, two checkpoint tests that read a removed file).
+- Verification: three contract test files, 185 tests, all pass. Scratch copy of both EAs: 0 errors, 0 warnings
+  (ONNX resource stubbed). The local account journal held 20 requests, all resolved, on 2026-12-10. Not exercised
+  by an actual restart with an unresolved order.
+
+## [Unreleased] - 2026-12-10 (lot fit at send, off by default)
+
+The final send check refuses an order whose stop risk exceeds the percent approved at sizing. In four earlier
+Full EA runs it refused 1,077 strategy orders this way. In one run (d1-sep, 151 refusals) the excess was at most
+0.58% of the approved figure, 142 of them under 0.1%: drift between sizing and sending, not a larger trade.
+
+- `InpFitLotToApprovedRisk` (default **false**): when the measured risk is over the approval, send one volume
+  step less. The final check then runs on that volume against the same approved percent, so nothing above the
+  approval is sent. An order already at the broker minimum lot is still refused. Logged as `[EXECUTION-LOT-FIT]`.
+- Applies to strategy entries sent through `CTradeExecutor` only; grid, scalp and spike sends are unchanged.
+- Offline check on those four runs' journals: one step would cover 1,007 of the 1,077; the other 70 were at the
+  minimum lot.
+- Verification so far: a scratch copy compiled with 0 errors and 0 warnings (ONNX resource stubbed). Three contract
+  test files: 185 tests, 7 problems, the same 7 as the last commit (all 185 pass since the entry above).
+
+Full EA, default 6 symbols, `Model=1`, $10,000 (`fit0-*` off, `fit1-*` on). `fit0-sep` reproduces the earlier
+`d1-sep` result, so the switch does not change default behaviour.
+
+| window | off: trades / net / PF / DD | on: trades / net / PF / DD | refused off -> on | lots reduced |
+|---|---|---|---|---|
+| 09.07-09.21 | 683 / +787 / 1.39 / 3.8% | 691 / +875 / 1.50 / 3.5% | 151 -> 4 | 104 |
+| 07.06-08.03 | 1083 / -873 / 0.71 / 10.1% | 1594 / -314 / 0.92 / 8.7% | 202 -> 23 | 211 |
+
+The July totals are **not comparable**: with the setting off the basket equity stop tripped on 07-25 and nothing
+opened afterwards. Entries before 07-25 only: off 1071 trades / -858 / 0.71, on 1065 / -415 / 0.85. So the setting
+did not add trades; it filled them at once at one step less. Both arms still lose in July. One run per arm.
+
+Noted, unchanged: the basket equity stop (`InpBasketEquityStopDrawdownPct = 10`) releases only on a new equity
+high, so with nothing open it stays on until the EA restarts. Runs it cut short: `fit0-jul`, `lc2-jun`,
+`long-jun` and `long-nov` (Mean Reversion), `nov02-nov16` (Support/Resistance), and the `r0`/`r1-jul` arms above.
+
+## [Unreleased] - 2026-12-10 (revised entry rules, all off by default)
+
+Reading the strategy code against the per-strategy trade logs (base-jun, oct05-oct19, nov02-nov16) turned up the
+following. Each fix has its own input, **off by default**, so old and new can be compared with one build.
+
+| input | what the old code did | evidence in the old logs |
+|---|---|---|
+| `InpOrbFirstBreakOnly` | Opening Range Breakout signalled again on every later bar still outside the range | entries within 4 bars of a prior one: -708; first entries: +41 |
+| `InpTurtleOneShotSweep` | Turtle Soup's 4-bar lookback re-signalled one sweep, even after price closed back through the level | follow-on entries -253 |
+| `InpSrWithTrendOncePerBar` | S/R had no per-bar limit (747 same-bar re-entries); bounces ignored the EMA trend; the EMA score point was granted whichever way the trend ran | bounce trades lost in all three windows (-993 total) |
+| `InpBreakerFirstRetestOnly` | Breaker Block re-traded the same zone | follow-on entries -343; first entries +65 |
+| `InpLiqSweepInsideOpen` | A bar that opened beyond a level and closed back across it counted as a sweep | not separable in the logs |
+| `InpCompressionRevised` | Squeeze bar count carried over after a release with no breakout; a momentum-only strategy was regime-gated as a fade (zeroed in trends) | 95 trades, PF 0.48 in base-jun |
+| `InpCandleThreeBarOnly` | (design choice, not a bug) | stars and soldiers/crows +1,016; one and two bar patterns -703 |
+
+The EMA score point in `SRTradingStrategies.mqh` is not changed: it only inflates bounce confidence, and the new
+rule filters direction before that confidence is used. Built with 0 errors / 0 warnings.
+
+First comparison, 2026.07.06-08.03, 14 symbols, each strategy alone, Model=1, $10,000, runs `r0-jul` (old) and
+`r1-jul` (new). This window was not used to derive the rules.
+
+| strategy | old: trades / net / PF | new: trades / net / PF | symbols better / worse |
+|---|---|---|---|
+| Candlestick | 1368 / -316 / 0.92 | 720 / +1863 / 1.69 | 11 / 3 |
+| Breaker Block | 971 / -964 / 0.66 | 979 / -571 / 0.84 | 11 / 3 |
+| Range Compression | 102 / +66 / 1.14 | 96 / +100 / 1.23 | 6 / 3 |
+| Support/Resistance | 1673 / -229 / 0.95 | 1653 / -191 / 0.97 | 7 / 7 |
+| Liquidity Sweep | 1107 / -665 / 0.84 | 1002 / -674 / 0.84 | 6 / 8 |
+| Turtle Soup | 1678 / -882 / 0.81 | 1458 / -947 / 0.81 | 5 / 9 |
+| Opening Range Breakout | 854 / -205 / 0.95 | 197 / -298 / 0.84 | 5 / 9 |
+
+Some July runs hit the 10% basket equity stop and opened nothing afterwards: old Breaker Block (from 07-27),
+both Liquidity Sweep arms (07-24/25) and both Turtle Soup arms (08-01). Over the days both arms were trading:
+Breaker Block -964 -> -451, Liquidity Sweep -539 -> -674, Turtle Soup -858 -> -947.
+
+Second window, 2026.08.03-08.31, same settings (`r0-aug`, `r1-aug`); no run hit the halt.
+
+| strategy | old: trades / net / PF | new: trades / net / PF | symbols better / worse |
+|---|---|---|---|
+| Candlestick | 1277 / +309 / 1.08 | 730 / +863 / 1.30 | 7 / 7 |
+| Breaker Block | 1194 / -448 / 0.86 | 897 / +123 / 1.04 | 8 / 6 |
+| Range Compression | 99 / +347 / 1.74 | 98 / +332 / 1.71 | 0 / 4 |
+
+Candlestick and Breaker Block improved on both windows; Range Compression shows no real difference. The Candlestick
+gain is concentrated: its five best trades are 618 of the 863. These are single-strategy runs, so the effect inside
+the full EA was not measured by these runs (see the 2026-12-11 entry). Defaults unchanged.
+
+## [Unreleased] - 2026-12-10 (baseline matrix, exit-setting runs, forex allowlist switch)
+
+**Per-strategy baseline** `base-jun` (each strategy alone, 14 symbols, 2026-06-01..06-29, `Model=1`, cold, floor
+0.50). One window; Breaker Block's run was flagged invalid (0.67% missing minutes) so its row is indicative only.
+Net by strategy: Daily Level Breakout +1,292, Momentum +1,352, Donchian +1,208, FVG Scalper +396, ICT Structure
+Shift +328, Asian Range Break +303, Trend +78, Volatility Breakout +55; losing: Volatility Trend Pullback -812,
+Liquidity Sweep -467, Opening Range Breakout -372, Range Compression -357, Support/Resistance -263, Candlestick
+-239, Breaker Block -215, Turtle Soup -209.
+
+**What the trade logs say (3 windows: base-jun plus oct05-oct19 and nov02-nov16, all strategies pooled):**
+- The result is decided by symbol class, not strategy. Boom/Crash are positive in all three windows; the two Step
+  Index symbols lost in every strategy in the only window that included them (-3,058); forex lost in jun and oct.
+- Counter-drift entries (Boom buy, Crash sell) sum -3,606 across the three windows versus +21,800 for with-drift
+  entries, and are negative in about 12 of 18 strategies. The Full EA test of `InpSyntheticDriftOnly` (above) was
+  mixed (3 of 4 windows positive, net about +0.3k), so the switch stays off pending the arms below.
+- Forex: over EURUSD/GBPUSD/USDJPY, Asian Range Break is positive in all three windows (+273/+152/+272); the other
+  20 strategies sum negative there (e.g. Turtle Soup -648, Volatility Breakout -471, Support/Resistance -444).
+- Most strategies have a 55-74% win rate but average winner well below average loser (Volatility Trend Pullback
+  4.49 vs -12.98; only 66 of 1,089 trades reached the 2R target while 649 were closed by breakeven/trail).
+
+**Exit-setting runs, Full EA, 6 symbols** (`InpLifecycleAtr*Mult` 0 / 1.0,2.0,1.0 / 1.5,3.0,1.5):
+
+| window | points (default) | ATR 1.0/2.0/1.0 | ATR 1.5/3.0/1.5 |
+|---|---|---|---|
+| 2026-06-01..06-29 | -271 | -448 | -550 |
+| 2026-11-16..12-07 | -702 | -53 | not run |
+
+Mixed: ATR exits are worse in June and better in November, so no default changes. The 1.5/3.0/1.5 November run
+was stopped to free the machine. This is one window each and the strategy mix is not separable.
+
+**Tested and rejected offline:** pausing a strategy on a symbol after a losing run (rolling window of 10-20
+trades, pause 48-120 h), replayed on the stored per-strategy trades. It cut profit in base-jun (1,991 to 950-1,750)
+and oct05-oct19 (7,106 to 2,500-5,400) and only helped in nov02-nov16 (836 to 2,100-3,200). Not implemented. The
+replay ignores position overlap and sizing, so it is a screen, not a backtest.
+
+**Fresh-window arms, Full EA, 6 symbols** (`b0` = defaults at the time, `fx1` = forex allowlist `14`, `fxdr` = `fx1`
+plus `InpSyntheticDriftOnly=true`; jun and nov were also used to find the pattern, so they are in-sample):
+
+| window | b0 | fx1 | fxdr |
+|---|---|---|---|
+| 7-21 Sep | +623 | +404 | +612 |
+| 3-17 Aug | +87 | +12 | +778 |
+| 13 Jul-3 Aug | -473 | +51 | +112 |
+| 1-29 Jun (in-sample) | -271 | +1,113 | +1,716 |
+| 16 Nov-7 Dec (in-sample) | -702 | -359 | +16 |
+
+Drift on top of `fx1` is better in 5 of 5 windows (+208, +766, +61, +603, +375). The forex allowlist alone is
+better in 3 of 5 and worse on both fresh two-week windows, and most of its gain comes from non-forex symbols
+(forex trades fall from hundreds to under 40), so it is not causally attributable. **Allowlist stays off.**
+
+**Default changed: `InpSyntheticDriftOnly` is now `true`** (consensus entries on Boom/Crash must go with the drift:
+sell Boom, buy Crash; Spike Hunter unaffected). Evidence: the five `fx1` vs `fxdr` comparisons above, the earlier
+Full EA drift test (3 of 4 windows positive), and the per-strategy logs (counter-drift -3,606 vs with-drift +21,800).
+Set it to `false` to restore counter-drift entries. Verified after recompiling (0 errors / 0 warnings): a default
+Full EA run on 7-21 Sep gave +787 (same as the earlier drift arm) with 0 Boom buys and 0 Crash sells.
+Caveat: all windows are 2-4 weeks on 6 symbols; a regime where counter-drift spikes pay would not show here.
+
+**New input, default off:** `InpForexStrategyAllowlist` (comma list of `ENUM_STRATEGY_INDEX` values, e.g. `14` for
+Asian Range Break). When set, only those strategies are enabled on forex pairs (synthetics untouched; an
+unparseable list is ignored and printed as `[FOREX-ALLOWLIST]`). Built with 0 errors / 0 warnings. Full EA arms on
+the jun and nov windows are queued; no default changes without a result on both.
+
 ## [Unreleased] - 2026-12-08 (strategy reliability pass)
 
 `sync_and_compile.ps1 -All`: 0 errors / 0 warnings, eight programs. One diagnostic week was backtested
@@ -56,6 +291,19 @@ Single strategy, shipped gates, then with the quality floors relaxed in the test
 
 Mean Reversion, RSI2 and Daily Level Fade are silenced by the post-consensus quality floor (a 0.65 strategy
 scores ~0.589 against a 0.612 floor). ICT Session Gap and Gap Continuation produced no signals in these windows.
+**Superseded by the long-window check below: the two-week gains were not repeatable, so the floor stays.**
+
+### Long-window check of the two relaxed-floor leads (14 symbols, `Model=1`, floors 0.55, each strategy alone)
+
+| Window | Mean Reversion | RSI2 Pullback |
+|---|---|---|
+| 1 Jun - 13 Jul (6 weeks) | -1,012 (PF 0.73, 904 deals, DD 10.1%) | +93 (PF 1.03, 541 deals) |
+| 16 Nov - 7 Dec (3 weeks) | -679 (PF 0.77, 647 deals, DD 10.0%) | -355 (PF 0.79, 254 deals) |
+
+Mean Reversion loses on both fresh windows and its worst symbol is Crash 1000 (-471, -215). RSI2 is break-even to
+losing; its few positive symbols (Step Index 200, Volatility 10 (1s), Jump 25) flip sign between windows. The
+earlier +1,288 (2-16 Nov) was a favourable two-week sample. **Do not lower the quality floors for either
+strategy.** The full EA already enables both with the shipped floors, where they rarely trade.
 
 Full EA, net P&L (profit factor), same build except the named switch:
 

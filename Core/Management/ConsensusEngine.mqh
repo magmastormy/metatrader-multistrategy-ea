@@ -5,6 +5,7 @@
 #ifndef CONSENSUS_ENGINE_MQH
 #define CONSENSUS_ENGINE_MQH
 
+#include "../Strategy/StrategyRuleFlags.mqh"
 #include "../Utils/Enums.mqh"                     // signal / role / cluster / intrabar enums + SConsensusDecisionContext
 #include "../../Interfaces/IStrategy.mqh"         // IStrategy::GetSignal / GetType / SetEnabled
 #include "../Pipeline/UnifiedSignalPipeline.mqh"  // CUnifiedSignalPipeline::ProcessSignal
@@ -201,7 +202,10 @@ void CConsensusEngine::SyncEnabledWithRegistry()
 double RegimeStateHardGate(ENUM_REGIME_STATE state, ENUM_STRATEGY_TYPE t)
 {
     bool isTrendLike     = (t == STRATEGY_TREND || t == STRATEGY_MOMENTUM);
-    bool isReversionLike = (t == STRATEGY_MEAN_REVERSION || t == STRATEGY_RANGE_COMPRESSION);
+    // Range Compression gets no Hurst engine, so it only ever follows the break. Classed as reversion it is
+    // zeroed in trends and cut to a quarter in breakouts, which leaves it trading mostly in ranges.
+    bool isReversionLike = (t == STRATEGY_MEAN_REVERSION ||
+                            (t == STRATEGY_RANGE_COMPRESSION && !g_strategyRules.compressionRevised));
 
     switch(state)
     {

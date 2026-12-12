@@ -22,6 +22,7 @@
 
 #include "../Core/Strategy/StrategyBase.mqh"
 #include "../Core/Utils/SignalGuards.mqh"
+#include "../Core/Strategy/StrategyRuleFlags.mqh"
 
 class COpeningRangeBreakoutStrategy : public CStrategyBase
 {
@@ -40,6 +41,8 @@ private:
     int    m_adxHandle;
 
     datetime m_lastSignalBar;
+    datetime m_buyTakenDay;    // day (D1 open) whose upside break has already been signalled
+    datetime m_sellTakenDay;
 
     double PointSize() const
     {
@@ -115,7 +118,9 @@ public:
         m_activeHours(8),
         m_atrHandle(INVALID_HANDLE),
         m_adxHandle(INVALID_HANDLE),
-        m_lastSignalBar(0)
+        m_lastSignalBar(0),
+        m_buyTakenDay(0),
+        m_sellTakenDay(0)
     {
         m_strategyPrefix = "ORB";
         OverrideMinConfidence(0.58);
@@ -205,6 +210,12 @@ public:
             return RejectSignal("ORB_TOO_EXTENDED");
 
         const bool isBuy = brokeUp;
+        // The range breaks once a day per side. Without this every later bar that still closes outside the
+        // range signals again, which re-enters the same breakout after it has already run or stopped out.
+        const datetime today = iTime(m_symbol, PERIOD_D1, 0);
+        if(g_strategyRules.orbFirstBreakOnly && today > 0 && today == (isBuy ? m_buyTakenDay : m_sellTakenDay))
+            return RejectSignal("ORB_BREAK_ALREADY_TAKEN");
+
         const double stopDistance = atr[0] * m_atrStopMult;
         const double targetDistance = stopDistance * m_rewardMultiple;
 
@@ -246,6 +257,7 @@ public:
             return TRADE_SIGNAL_NONE;
 
         m_lastSignalBar = barTime;
+        if(isBuy) m_buyTakenDay = today; else m_sellTakenDay = today;
         SetDecisionReasonTag(isBuy ? "ORB_BREAK_BUY" : "ORB_BREAK_SELL");
 
         PrintFormat("[ORB] %s | %s | range=%.5f-%.5f width=%.5f ATR=%.5f ADX=%.1f | stop=%.5f tp=%.5f | Conf=%.1f%%",

@@ -237,20 +237,18 @@ class MQLRuntimeContractTests(unittest.TestCase):
         self.assertIn("RestorePrimaryFromBackup", self.storage)
         restoration = function_body(self.storage, "bool NNModelStorage_RestorePrimaryFromBackup(")
         self.assertIn("FileMove(stagedFile, FILE_COMMON, primaryFile, FILE_REWRITE | FILE_COMMON)", restoration)
-        for path in ("AIModules/CNeuralCheckpointManager.mqh", "AIModules/NeuralNetworkStrategy.mqh"):
-            source = (ROOT / path).read_text(encoding="utf-8")
-            self.assertIn("LoadCheckpointFromFile(", source)
-            self.assertIn("RestorePrimaryFromBackup(", source)
+        loader = function_body(self.neural, "bool LoadCheckpoint(")
+        self.assertIn("LoadCheckpointFromFile(primaryFile)", loader)
+        self.assertIn("NNModelStorage_RestorePrimaryFromBackup(primaryFile, backupFile)", loader)
 
     def test_checkpoint_rejects_negative_counts_and_missing_checksum(self):
-        source = (ROOT / "AIModules/CNeuralCheckpointManager.mqh").read_text(encoding="utf-8")
-        body = function_body(source, "bool LoadCheckpointFromFile(")
+        body = function_body(self.neural, "bool LoadCheckpointFromFile(")
         self.assertIn("persistedTrainCount < 0", body)
         self.assertIn("persistedBarrierCount < 0", body)
-        self.assertIn("temperature = FileReadDouble(fh);", body)
         self.assertIn("storedChecksum = (ulong)FileReadLong(fh);", body)
         self.assertNotIn("if(!FileIsEnding(fh))\n        {\n            ulong storedChecksum", body)
         self.assertIn("REJECTED_TRUNCATED_CHECKSUM", body)
+        self.assertIn("storedChecksum != computedChecksum", body)
         self.assertIn('m_lastLoadStatus = "LOADED";', body)
 
     def test_conflict_deadband_honors_zero_and_exact_threshold(self):
@@ -1043,8 +1041,15 @@ class DashboardSnapshotContractTests(unittest.TestCase):
         self.assertIn("SetHeartbeatCounters(ulong scans", bridge)
         self.assertIn("SetHeartbeatCounters(ulong scans", health)
         for getter in ("GetScansAttempted", "GetSignalsGenerated", "GetSignalsValidated",
-                       "GetSignalsSent", "GetSyntheticSpikeEvents"):
+                       "GetSyntheticSpikeEvents"):
             self.assertIn(f"ulong {getter}() const", self.heartbeat)
+        # Signals sent has no external reader, so it has no getter: Emit hands the field over itself.
+        self.assertIn("ulong m_signalsSent;", self.heartbeat)
+        emit = function_body(self.heartbeat, "void Emit(")
+        self.assertIn("m_signalsGenerated, m_signalsValidated, m_signalsSent,", emit)
+        diagnostics = (ROOT / "Core/Management/DiagnosticsManager.mqh").read_text(encoding="utf-8")
+        self.assertIn("ulong m_hbSignalsSent;", diagnostics)
+        self.assertIn("ulong sigGenerated, ulong sigValidated, ulong sigSent,", diagnostics)
 
     def test_frontend_handles_effective_mode_and_not_applicable_margin(self) -> None:
         overview = (ROOT / "Dashboard/client/src/views/Overview.tsx").read_text(encoding="utf-8")

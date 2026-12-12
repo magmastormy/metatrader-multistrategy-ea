@@ -5,6 +5,7 @@
 #include "../Core/Strategy/StrategyBase.mqh"
 #include "../Core/Risk/UnifiedRiskManager.mqh"
 #include "../Core/Utils/SignalGuards.mqh"
+#include "../Core/Strategy/StrategyRuleFlags.mqh"
 #include "../Utilities/SafeCopyBuffer.mqh"
 
 enum ENUM_LIQUIDITY_LEVEL_TYPE
@@ -121,11 +122,15 @@ private:
     }
 
     bool DetectSweep(double level, bool isHighLevel,
-                     double high, double low, double close, double atr)
+                     double open, double high, double low, double close, double atr)
     {
         double maxWick = m_sweepThresholdATR * atr;
         double minWick = 0.04 * atr;
         if(maxWick <= 0) return false;
+        // A sweep reaches out from the inside and comes back. A bar that opened beyond the level and closed
+        // back across it is a move through the level, not a rejection of it.
+        if(g_strategyRules.liqSweepInsideOpen && (isHighLevel ? (open >= level) : (open <= level)))
+            return false;
 
         if(isHighLevel)
         {
@@ -316,6 +321,7 @@ public:
         if(CopyRates(m_symbol, m_timeframe, 0, 2, rates) < 2)
             return signal;
 
+        double open = rates[1].open;
         double high = rates[1].high;    // Previous bar (completed)
         double low = rates[1].low;
         double close = rates[1].close;
@@ -338,7 +344,7 @@ public:
         ENUM_LIQUIDITY_LEVEL_TYPE bestLevelType = LIQ_LEVEL_NONE;
         ENUM_TRADE_SIGNAL bestDirection = TRADE_SIGNAL_NONE;
 
-        if(prevSessionHigh > 0 && DetectSweep(prevSessionHigh, true, high, low, close, atr[0]))
+        if(prevSessionHigh > 0 && DetectSweep(prevSessionHigh, true, open, high, low, close, atr[0]))
         {
             double wick = high - prevSessionHigh;
             double conf = ComputeConfidence(wick, atr[0], close, prevSessionHigh, LIQ_LEVEL_PREV_SESSION_HIGH);
@@ -352,7 +358,7 @@ public:
             }
         }
 
-        if(prevSessionLow > 0 && DetectSweep(prevSessionLow, false, high, low, close, atr[0]))
+        if(prevSessionLow > 0 && DetectSweep(prevSessionLow, false, open, high, low, close, atr[0]))
         {
             double wick = prevSessionLow - low;
             double conf = ComputeConfidence(wick, atr[0], close, prevSessionLow, LIQ_LEVEL_PREV_SESSION_LOW);
@@ -366,7 +372,7 @@ public:
             }
         }
 
-        if(dailyHigh > 0 && DetectSweep(dailyHigh, true, high, low, close, atr[0]))
+        if(dailyHigh > 0 && DetectSweep(dailyHigh, true, open, high, low, close, atr[0]))
         {
             double wick = high - dailyHigh;
             double conf = ComputeConfidence(wick, atr[0], close, dailyHigh, LIQ_LEVEL_DAILY_HIGH);
@@ -380,7 +386,7 @@ public:
             }
         }
 
-        if(dailyLow > 0 && DetectSweep(dailyLow, false, high, low, close, atr[0]))
+        if(dailyLow > 0 && DetectSweep(dailyLow, false, open, high, low, close, atr[0]))
         {
             double wick = dailyLow - low;
             double conf = ComputeConfidence(wick, atr[0], close, dailyLow, LIQ_LEVEL_DAILY_LOW);
@@ -394,7 +400,7 @@ public:
             }
         }
 
-        if(hasEqualHigh && DetectSweep(equalHigh, true, high, low, close, atr[0]))
+        if(hasEqualHigh && DetectSweep(equalHigh, true, open, high, low, close, atr[0]))
         {
             double wick = high - equalHigh;
             double conf = ComputeConfidence(wick, atr[0], close, equalHigh, LIQ_LEVEL_EQUAL_HIGHS);
@@ -408,7 +414,7 @@ public:
             }
         }
 
-        if(hasEqualLow && DetectSweep(equalLow, false, high, low, close, atr[0]))
+        if(hasEqualLow && DetectSweep(equalLow, false, open, high, low, close, atr[0]))
         {
             double wick = equalLow - low;
             double conf = ComputeConfidence(wick, atr[0], close, equalLow, LIQ_LEVEL_EQUAL_LOWS);
@@ -425,7 +431,7 @@ public:
         for(int i = 0; i < roundCount; i++)
         {
             bool isHighLevel = (roundLevels[i] > currentPrice);
-            if(DetectSweep(roundLevels[i], isHighLevel, high, low, close, atr[0]))
+            if(DetectSweep(roundLevels[i], isHighLevel, open, high, low, close, atr[0]))
             {
                 double wick = isHighLevel ? (high - roundLevels[i]) : (roundLevels[i] - low);
                 double conf = ComputeConfidence(wick, atr[0], close, roundLevels[i], LIQ_LEVEL_ROUND_NUMBER);

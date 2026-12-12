@@ -329,6 +329,8 @@ struct SOrchestratorConfig
     double  maxVolatility;
     bool    enableStructureFilter;
     bool    syntheticDriftOnly;
+    bool    fitLotToApprovedRisk;     // send one volume step less when stop risk drifted over the approval
+    string  forexStrategyAllowlist;  // "" = off; comma-separated ENUM_STRATEGY_INDEX values allowed to vote on forex pairs
     bool    enableLiquidityFilter;
     int     dormancyStrikeBars;
     int     dormancyCooldownMinutes;
@@ -665,6 +667,8 @@ struct SOrchestratorConfig
         maxVolatility = 3.0;
         enableStructureFilter = true;
         syntheticDriftOnly = false;
+        fitLotToApprovedRisk = false;
+        forexStrategyAllowlist = "";
         enableLiquidityFilter = true;
         dormancyStrikeBars = 3;
         dormancyCooldownMinutes = 30;

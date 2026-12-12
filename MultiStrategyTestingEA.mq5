@@ -871,6 +871,13 @@ int OnInit()
 
     // Replay async trade requests from persistence (restart recovery)
     g_orchestrator.GetTradeManager().ReplayAsyncTradeRequests();
+    if(!g_orchestrator.RestoreAsyncRiskReservations())
+    {
+        Print("[CRITICAL] Async ownership recovery incomplete - EA will not start");
+        delete g_orchestrator;
+        g_orchestrator = NULL;
+        return INIT_FAILED;
+    }
 
     // Restore engine states from open positions
     RestoreEngineStates();

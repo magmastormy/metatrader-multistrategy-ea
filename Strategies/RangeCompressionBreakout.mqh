@@ -4,6 +4,7 @@
 
 #include "../Core/Strategy/StrategyBase.mqh"
 #include "../Core/Utils/SignalGuards.mqh"
+#include "../Core/Strategy/StrategyRuleFlags.mqh"
 #include "../Core/Risk/UnifiedRiskManager.mqh"
 #include "../Core/Engines/HurstEngine.mqh"
 #include "../Utilities/SafeCopyBuffer.mqh"
@@ -297,7 +298,13 @@ public:
                 }
 
                 if(direction == TRADE_SIGNAL_NONE)
+                {
+                    // This squeeze is over. Carrying its count into the next one lets a one-bar squeeze
+                    // satisfy the minimum length.
+                    if(g_strategyRules.compressionRevised)
+                        m_squeezeBarCount = 0;
                     return signal;
+                }
 
                 // The MA filter gates momentum entries only: a fade is counter-trend by
                 // design, so gating it unconditionally rejected every fade signal.

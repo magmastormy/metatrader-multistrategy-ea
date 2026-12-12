@@ -42,7 +42,8 @@ private:
     SPendingConfirmation m_pendingConfirmations[];
     int m_pendingCount;
     int m_maxPending;
-    
+    bool m_fitLotToApprovedRisk;
+
 public:
     struct SExecutionResult
     {
@@ -60,13 +61,16 @@ public:
     };
     
     CTradeExecutor() : m_tradeManager(NULL), m_riskManager(NULL), m_attributionManager(NULL), m_positionManager(NULL),
-                       m_neuralNetRegistry(NULL), m_pendingCount(0), m_maxPending(50)
+                       m_neuralNetRegistry(NULL), m_pendingCount(0), m_maxPending(50), m_fitLotToApprovedRisk(false)
     {
         ArrayResize(m_pendingConfirmations, m_maxPending);
     }
     
     ~CTradeExecutor() {}
-    
+
+    // Applies to sends from this executor only; the grid, scalp and spike engines keep their own lot records.
+    void SetFitLotToApprovedRisk(const bool enable) { m_fitLotToApprovedRisk = enable; }
+
     void SetDependencies(CTradeManager* tm, CUnifiedRiskManager* risk, CTradeAttributionManager* att,
                          CPositionManager* psm, CNeuralNetRegistry* nnReg)
     {
@@ -123,6 +127,7 @@ public:
         string comment = BuildExecutionComment(candidate, corrId);
         
         // Execute market order
+        m_tradeManager.SetFitLotToApprovedRisk(m_fitLotToApprovedRisk);
         bool executed = m_tradeManager.OpenPosition(
             candidate.symbol,
             candidate.orderType,
@@ -136,7 +141,8 @@ public:
             candidate.riskPercent,
             candidate.virtualReservationOwnerTag
         );
-        
+        m_tradeManager.SetFitLotToApprovedRisk(false);
+
         if(!executed)
         {
             STradeExecutionReceipt receipt;

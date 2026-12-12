@@ -6,6 +6,7 @@
 #ifndef STRATEGY_SUPPORT_RESISTANCE_MQH
 #define STRATEGY_SUPPORT_RESISTANCE_MQH
 
+#include "../Core/Strategy/StrategyRuleFlags.mqh"
 #include "../Core/Strategy/StrategyBase.mqh"
 #include "../Core/Visualization/ChartDrawingManager.mqh"
 #include "../Core/Engines/FibConfluence.mqh"
@@ -50,6 +51,8 @@ private:
     ENUM_SR_STRATEGY_MODE       m_mode;
     int                         m_lastBarProcessed;
     int                         m_drawBarCounter;  // Throttle drawing
+    datetime                    m_lastBuyBar;      // setup bar already signalled, per side
+    datetime                    m_lastSellBar;
     bool                        m_drawOnChartSymbolOnly;  // Only draw when strategy symbol matches chart symbol
 
     int                         m_signalsGenerated;
@@ -73,6 +76,7 @@ public:
 
 private:
     double                      ApplyFibConfluence(ENUM_TRADE_SIGNAL signal, double price, double confidence);
+    bool                        BounceAllowed(const ENUM_TRADE_SIGNAL signal);
 
     void                        SetMode(ENUM_SR_STRATEGY_MODE mode) { m_mode = mode; }
     void                        SetMinConfidence(double conf) { m_minConfidence = conf; }
@@ -101,6 +105,8 @@ CStrategySupportResistance::CStrategySupportResistance(const string name, int ma
         m_mode(SR_MODE_ALL),
         m_lastBarProcessed(0),
         m_drawBarCounter(0),
+        m_lastBuyBar(0),
+        m_lastSellBar(0),
         m_drawOnChartSymbolOnly(true),
         m_signalsGenerated(0),
         m_levelsDetected(0),
@@ -457,7 +463,8 @@ ENUM_TRADE_SIGNAL CStrategySupportResistance::GetSignal(double &confidence)
     if((m_mode == SR_MODE_BOUNCE || m_mode == SR_MODE_ALL) && m_bounceStrategy != NULL)
     {
         SSRSignalResult bounceResult = m_bounceStrategy.GetSignal();
-        if(bounceResult.signal != TRADE_SIGNAL_NONE && bounceResult.confidence > bestResult.confidence)
+        if(bounceResult.signal != TRADE_SIGNAL_NONE && bounceResult.confidence > bestResult.confidence &&
+           (!g_strategyRules.srWithTrendOncePerBar || BounceAllowed(bounceResult.signal)))
         {
             bestResult = bounceResult;
         }
@@ -480,6 +487,12 @@ ENUM_TRADE_SIGNAL CStrategySupportResistance::GetSignal(double &confidence)
             bestResult = trendlineResult;
         }
     }
+
+    // Without this the same closed-bar setup signals again on every scan until the next bar.
+    const datetime setupBar = iTime(m_symbol, m_timeframe, 1);
+    if(g_strategyRules.srWithTrendOncePerBar && bestResult.signal != TRADE_SIGNAL_NONE && setupBar > 0 &&
+       setupBar == (bestResult.signal == TRADE_SIGNAL_BUY ? m_lastBuyBar : m_lastSellBar))
+        return RejectSignal("SR_SAME_BAR");
 
     if(bestResult.signal != TRADE_SIGNAL_NONE)
     {
@@ -526,6 +539,8 @@ ENUM_TRADE_SIGNAL CStrategySupportResistance::GetSignal(double &confidence)
         if(!ValidateWithRiskManager(request, "SR", confidence))
             return TRADE_SIGNAL_NONE;
 
+        if(bestResult.signal == TRADE_SIGNAL_BUY) m_lastBuyBar = setupBar; else m_lastSellBar = setupBar;
+
         // Consensus logging (AGENTS.md requirement)
         string signalType = "";
         if(m_mode == SR_MODE_BOUNCE) signalType = "Bounce";
@@ -548,6 +563,26 @@ ENUM_TRADE_SIGNAL CStrategySupportResistance::GetSignal(double &confidence)
     }
 
     return bestResult.signal;
+}
+
+// A bounce is taken only with the EMA50/200 trend and outside a strongly trending Hurst regime (the
+// strategy-level Hurst check only runs in bounce-only mode). Missing EMA data refuses the bounce.
+bool CStrategySupportResistance::BounceAllowed(const ENUM_TRADE_SIGNAL signal)
+{
+    if(m_hurstEngine != NULL && m_hurstEngine.IsWarmedUp() && m_hurstEngine.GetSnapshot().hurstValue > 0.55)
+        return false;
+
+    CIndicatorManager* indicators = CIndicatorManager::Instance();
+    if(indicators == NULL)
+        return false;
+    const int fastHandle = indicators.GetMAHandle(m_symbol, m_timeframe, 50, 0, MODE_EMA, PRICE_CLOSE);
+    const int slowHandle = indicators.GetMAHandle(m_symbol, m_timeframe, 200, 0, MODE_EMA, PRICE_CLOSE);
+    double fast[1], slow[1];
+    if(fastHandle == INVALID_HANDLE || slowHandle == INVALID_HANDLE ||
+       CopyBuffer(fastHandle, 0, 1, 1, fast) != 1 || CopyBuffer(slowHandle, 0, 1, 1, slow) != 1)
+        return false;
+
+    return (signal == TRADE_SIGNAL_BUY) ? (fast[0] > slow[0]) : (fast[0] < slow[0]);
 }
 
 double CStrategySupportResistance::ApplyFibConfluence(ENUM_TRADE_SIGNAL signal, double price, double confidence)

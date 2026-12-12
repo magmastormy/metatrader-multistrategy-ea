@@ -466,6 +466,46 @@ class RiskMarginCheckContractTests(unittest.TestCase):
         self.assertIn("marginCheck.margin <= 0.0", self.trade_manager)
         self.assertIn("actualRiskPercent > approvedRiskPercent", self.trade_manager)
 
+    def test_lot_fit_only_shrinks_one_step_and_still_passes_the_final_gate(self):
+        shared_inputs = (ROOT / "Core" / "Config" / "SharedEAInputs.mqh").read_text(encoding="utf-8")
+        self.assertIn("input bool     InpFitLotToApprovedRisk = true;", shared_inputs)
+
+        fit = function_body(self.trade_manager, "double FitVolumeToApprovedRisk(")
+        self.assertIn("NormalizeDouble(volume - step, 8)", fit)
+        self.assertIn("reduced < minVolume - 1e-9", fit)
+        self.assertNotIn("volume + step", fit)
+
+        execute = self.execute_market_body
+        self.assertIn("ValidateFinalExecution(symbolName, orderType, sendVolume", execute)
+        self.assertIn("stopLoss, takeProfit, approvedRiskPercent, finalExecutionReason)", execute)
+        self.assertIn("PrepareSynchronous(orderType, symbolName, sendVolume", execute)
+        self.assertLess(
+            execute.index("FitVolumeToApprovedRisk("),
+            execute.index("ValidateFinalExecution("),
+        )
+
+        send = self.trade_execute_body
+        arm = send.index("SetFitLotToApprovedRisk(m_fitLotToApprovedRisk)")
+        opened = send.index("m_tradeManager.OpenPosition(")
+        disarm = send.index("SetFitLotToApprovedRisk(false)")
+        self.assertLess(arm, opened)
+        self.assertLess(opened, disarm)
+        for source in (self.grid_execution, self.atr_scalp_entry, self.spike_hunter, self.fast_scalp_entry):
+            self.assertNotIn("SetFitLotToApprovedRisk", source)
+
+    def test_entry_rule_defaults_match_the_measured_choice(self):
+        shared_inputs = (ROOT / "Core" / "Config" / "SharedEAInputs.mqh").read_text(encoding="utf-8")
+        for name in ("InpBreakerFirstRetestOnly", "InpCandleThreeBarOnly"):
+            self.assertRegex(shared_inputs, rf"input bool\s+{name} = true;")
+        for name in (
+            "InpOrbFirstBreakOnly",
+            "InpTurtleOneShotSweep",
+            "InpSrWithTrendOncePerBar",
+            "InpLiqSweepInsideOpen",
+            "InpCompressionRevised",
+        ):
+            self.assertRegex(shared_inputs, rf"input bool\s+{name} = false;")
+
     def test_margin_health_uses_broker_projected_level(self):
         self.assertIn("const double projectedMarginLevel", self.margin_health)
         self.assertIn("projectedFreeMargin < minimumProjectedFreeMargin", self.margin_health_body)
@@ -647,7 +687,7 @@ class RiskMarginCheckContractTests(unittest.TestCase):
         )
         self.assertLess(
             execute.index("m_lastSubmissionAttempted = true;"),
-            execute.index("symbolTrade.Buy(volume"),
+            execute.index("symbolTrade.Buy(sendVolume"),
         )
         self.assertIn("bool submissionAttempted = false;", send_async)
         self.assertLess(
@@ -1195,11 +1235,11 @@ class RiskMarginCheckContractTests(unittest.TestCase):
         self.assertIn("string brokerComment = NormalizeBrokerComment(comment);", self.execute_market_body)
         self.assertIn("stopLoss, takeProfit, shipMagic, brokerComment, intentId", self.execute_market_body)
         self.assertIn(
-            "symbolTrade.Buy(volume, symbolName, executionPrice, stopLoss, takeProfit, brokerComment)",
+            "symbolTrade.Buy(sendVolume, symbolName, executionPrice, stopLoss, takeProfit, brokerComment)",
             self.execute_market_body,
         )
         self.assertIn(
-            "symbolTrade.Sell(volume, symbolName, executionPrice, stopLoss, takeProfit, brokerComment)",
+            "symbolTrade.Sell(sendVolume, symbolName, executionPrice, stopLoss, takeProfit, brokerComment)",
             self.execute_market_body,
         )
         self.assertLess(

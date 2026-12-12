@@ -5,6 +5,7 @@
 #property copyright "Copyright 2024"
 #property strict
 
+#include "../Core/Strategy/StrategyRuleFlags.mqh"
 #include "../Core/Strategy/StrategyBase.mqh"
 #include "../Core/Visualization/ChartDrawingManager.mqh"
 #include "../Core/Risk/UnifiedRiskManager.mqh"
@@ -325,6 +326,13 @@ protected:
                 return ValidateAndReturnSignal(soldiers.isBullish, soldiers.patternPrice, confidence, barIndex,
                                                soldiers.isBullish ? "CANDLE_THREE_SOLDIERS" : "CANDLE_THREE_CROWS");
             }
+        }
+
+        // Everything below is a one- or two-bar pattern.
+        if(g_strategyRules.candleThreeBarOnly)
+        {
+            m_lastDecisionReasonTag = "CANDLE_NO_THREE_BAR_PATTERN";
+            return TRADE_SIGNAL_NONE;
         }
 
         SEngulfingPattern engulfing;

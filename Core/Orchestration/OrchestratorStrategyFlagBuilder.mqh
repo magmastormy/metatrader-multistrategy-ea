@@ -140,6 +140,51 @@ public:
             }
         }
 
+        // Forex allowlist (default off): measured per strategy over 3 windows, only Asian Range Break was
+        // positive on EURUSD/GBPUSD/USDJPY in every window while the other 19 summed negative there. When
+        // the operator sets InpForexStrategyAllowlist, forex pairs vote with those strategies only. An
+        // empty or fully unparseable list leaves the roster unchanged (never silently empties it).
+        if(config.forexStrategyAllowlist != "" && !isSynthetic && COrchestratorSymbolClassifier::IsForexSymbol(symbol))
+        {
+            string parts[];
+            const int n = StringSplit(config.forexStrategyAllowlist, ',', parts);
+            bool allowed[];
+            ArrayResize(allowed, ArraySize(symbolFlags));
+            ArrayInitialize(allowed, false);
+            int valid = 0;
+            for(int p = 0; p < n; p++)
+            {
+                string token = parts[p];
+                StringTrimLeft(token);
+                StringTrimRight(token);
+                const int si = (int)StringToInteger(token);
+                if(token == "" || si < 0 || si >= ArraySize(allowed) || (si == 0 && token != "0"))
+                    continue;
+                allowed[si] = true;
+                valid++;
+            }
+            static string reported = "|";
+            if(valid == 0)
+            {
+                if(StringFind(reported, "|bad|") < 0)
+                {
+                    reported += "bad|";
+                    PrintFormat("[FOREX-ALLOWLIST] ignored: '%s' has no valid strategy index; forex roster unchanged",
+                                config.forexStrategyAllowlist);
+                }
+            }
+            else
+            {
+                for(int si = 0; si < ArraySize(symbolFlags); si++)
+                    if(!allowed[si]) symbolFlags[si] = false;
+                if(StringFind(reported, "|" + symbol + "|") < 0)
+                {
+                    reported += symbol + "|";
+                    PrintFormat("[FOREX-ALLOWLIST] %s votes with strategy indices [%s] only", symbol, config.forexStrategyAllowlist);
+                }
+            }
+        }
+
         // Single-strategy mode: only the selected strategy runs at will. Overrides every other
         // enable path (global input, curated force-enable, symbol-class profiling) so the operator
         // can isolate exactly one strategy for testing or live use.

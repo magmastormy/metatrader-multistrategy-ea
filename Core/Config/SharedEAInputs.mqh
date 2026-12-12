@@ -26,6 +26,7 @@
 #define SHARED_EA_INPUTS_MQH
 
 #include "../Orchestration/OrchestratorConfig.mqh"
+#include "../Strategy/StrategyRuleFlags.mqh"
 
 //=== Shared inputs (identical in both EAs) ===
 
@@ -68,6 +69,7 @@ input int      InpMaxPositionsPerSymbol = 5;
 input double   InpMaxSymbolLotCap = 0.0;      // 0 = off; per-symbol lot size cap (binds on size, not gate)
 input int      InpMaxTradeSendsPerCycle = 3;
 input int      InpMinSecondsBetweenTrades = 10;
+input bool     InpFitLotToApprovedRisk = true;  // true (default since 2026-12-11): strategy entries send one lot step less instead of refusing when stop risk drifted over the approval
 input int      InpMaxPositionsSameBase = 3;
 input int      InpMaxPositionsPerFamily = 4;   // max EA-owned positions per Deriv asset family (1..N; default 4, was hard-coded at 2 for Crash/Boom/Step/Jump/Hybrid)
 
@@ -400,8 +402,18 @@ input double   InpMinTrendStrength = 50.0;
 input double   InpMaxVolatility = 3.0;
 input bool     InpEnableStructureFilter = true;
 input bool     InpEnableLiquidityFilter = true;
-input bool     InpSyntheticDriftOnly = false;   // true: sell-only on Boom, buy-only on Crash (consensus entries; Spike Hunter unaffected)
+input bool     InpSyntheticDriftOnly = true;    // true (default since 2026-12-10): sell-only on Boom, buy-only on Crash (consensus entries; Spike Hunter unaffected). Set false to allow counter-drift entries
+input string   InpForexStrategyAllowlist = "";   // ""=off. Comma list of ENUM_STRATEGY_INDEX numbers (e.g. "14" = Asian Range Break): only those strategies may vote on forex pairs; synthetics are untouched
 input int      InpDormancyStrikeBars = 3;
+
+input group "Revised Entry Rules (off = previous behaviour)";
+input bool     InpOrbFirstBreakOnly = false;        // Opening Range Breakout: one signal per direction per day
+input bool     InpTurtleOneShotSweep = false;       // Turtle Soup: one signal per sweep, void once price closes back through
+input bool     InpSrWithTrendOncePerBar = false;    // S/R: bounces only with the EMA50/200 trend; one signal per bar
+input bool     InpBreakerFirstRetestOnly = true;    // Breaker Block: one signal per breaker zone (default since 2026-12-11)
+input bool     InpLiqSweepInsideOpen = false;       // Liquidity Sweep: sweep bar must open inside the level
+input bool     InpCompressionRevised = false;       // Range Compression: reset stale squeeze count; gate as a breakout
+input bool     InpCandleThreeBarOnly = true;        // Candlestick: three-bar patterns only (default since 2026-12-11)
 input int      InpDormancyCooldownMinutes = 30;
 
 input group "Cluster Risk Governance";
@@ -496,6 +508,7 @@ void PopulateSharedOrchestratorConfig(SOrchestratorConfig &config)
     config.maxPositionsTotal = InpMaxPositionsTotal;
     config.maxPositionsPerSymbol = InpMaxPositionsPerSymbol;
     config.maxTradeSendsPerCycle = InpMaxTradeSendsPerCycle;
+    config.fitLotToApprovedRisk = InpFitLotToApprovedRisk;
 
     // Strategy selection (from shared inputs directly)
     config.enableMomentum = InpEnableMomentum;
@@ -744,6 +757,14 @@ void PopulateSharedOrchestratorConfig(SOrchestratorConfig &config)
     config.maxVolatility = InpMaxVolatility;
     config.enableStructureFilter = InpEnableStructureFilter;
     config.syntheticDriftOnly = InpSyntheticDriftOnly;
+    config.forexStrategyAllowlist = InpForexStrategyAllowlist;
+    g_strategyRules.orbFirstBreakOnly = InpOrbFirstBreakOnly;
+    g_strategyRules.turtleOneShotSweep = InpTurtleOneShotSweep;
+    g_strategyRules.srWithTrendOncePerBar = InpSrWithTrendOncePerBar;
+    g_strategyRules.breakerFirstRetestOnly = InpBreakerFirstRetestOnly;
+    g_strategyRules.liqSweepInsideOpen = InpLiqSweepInsideOpen;
+    g_strategyRules.compressionRevised = InpCompressionRevised;
+    g_strategyRules.candleThreeBarOnly = InpCandleThreeBarOnly;
     config.enableLiquidityFilter = InpEnableLiquidityFilter;
     config.dormancyStrikeBars = MathMax(1, InpDormancyStrikeBars);
     config.dormancyCooldownMinutes = MathMax(1, InpDormancyCooldownMinutes);

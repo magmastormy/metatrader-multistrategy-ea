@@ -3,6 +3,7 @@
 
 #include "../Core/Strategy/StrategyBase.mqh"
 #include "../Core/Utils/SignalGuards.mqh"
+#include "../Core/Strategy/StrategyRuleFlags.mqh"
 // Mandatory: every entry gates through CUnifiedRiskManager
 #include "../Core/Risk/UnifiedRiskManager.mqh"
 #include "UnifiedICTFiles/MarketStructureAnalyzer.mqh"
@@ -18,6 +19,29 @@ private:
     CAdvancedOrderBlockDetector* m_obDetector;
     CImbalanceDetector*          m_imbalanceDetector;
 
+    // Zones already signalled, identified by the order-block candle and side. A breaker is traded on its
+    // first retest; the oldest entry is overwritten once the ring is full.
+    datetime m_takenZoneTime[64];
+    int      m_takenZoneType[64];
+    int      m_takenZoneNext;
+
+    bool ZoneAlreadyTaken(const SAdvancedOrderBlock &ob) const
+    {
+        for(int i = 0; i < ArraySize(m_takenZoneTime); i++)
+            if(m_takenZoneTime[i] == ob.time && m_takenZoneType[i] == (int)ob.type)
+                return true;
+        return false;
+    }
+
+    void RememberZone(const SAdvancedOrderBlock &ob)
+    {
+        if(ZoneAlreadyTaken(ob))
+            return;
+        m_takenZoneTime[m_takenZoneNext] = ob.time;
+        m_takenZoneType[m_takenZoneNext] = (int)ob.type;
+        m_takenZoneNext = (m_takenZoneNext + 1) % ArraySize(m_takenZoneTime);
+    }
+
 protected:
     virtual void HandleNewBar() override { RefreshForNewBar(); }
     virtual void OnRefreshComponents() override
@@ -30,10 +54,13 @@ protected:
 public:
     CBreakerBlockStrategy(const string name = "Breaker Block") :
         CStrategyBase(name, 0),
+        m_takenZoneNext(0),
         m_structureAnalyzer(NULL),
         m_obDetector(NULL),
         m_imbalanceDetector(NULL)
     {
+        ArrayInitialize(m_takenZoneTime, 0);
+        ArrayInitialize(m_takenZoneType, 0);
         OverrideMinConfidence(0.55);
     }
 
@@ -113,6 +140,8 @@ public:
                 continue;
 
             if(ob.type != OB_BREAKER_BULL && ob.type != OB_BREAKER_BEAR)
+                continue;
+            if(g_strategyRules.breakerFirstRetestOnly && ZoneAlreadyTaken(ob))
                 continue;
 
             // Retest = bar 1 wicked/traded into the breaker zone and closed with directional rejection
@@ -251,6 +280,7 @@ public:
         if(!ValidateWithRiskManager(request, "BREAKER-BLOCK", confidence))
             return TRADE_SIGNAL_NONE;
 
+        RememberZone(bestOB);
         SetDecisionReasonTag(bullish ? "BREAKER_SIGNAL_BUY" : "BREAKER_SIGNAL_SELL");
         RecordSignal();
 

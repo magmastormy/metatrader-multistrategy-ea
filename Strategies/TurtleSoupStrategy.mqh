@@ -5,6 +5,7 @@
 // Mandatory: every entry gates through CUnifiedRiskManager
 #include "../Core/Risk/UnifiedRiskManager.mqh"
 #include "../Core/Utils/SignalGuards.mqh"
+#include "../Core/Strategy/StrategyRuleFlags.mqh"
 #include "UnifiedICTFiles/LiquidityDetector.mqh"
 #include "UnifiedICTFiles/ImbalanceDetector.mqh"
 #include "UnifiedICTFiles/MarketStructureAnalyzer.mqh"
@@ -17,6 +18,25 @@ private:
     CLiquidityDetector*       m_liquidityDetector;
     CImbalanceDetector*       m_imbalanceDetector;
     CMarketStructureAnalyzer* m_structureAnalyzer;
+    datetime                  m_lastBuySweepTime;   // sweep bar already signalled, per side
+    datetime                  m_lastSellSweepTime;
+
+    // A false breakout stays false only while no later closed bar has closed back through the level.
+    bool SweepStillRejected(const STurtleSoupSignal &sweep) const
+    {
+        const int eventShift = iBarShift(m_symbol, m_timeframe, sweep.eventTime, true);
+        if(eventShift < 1)
+            return false;
+        for(int shift = eventShift - 1; shift >= 1; shift--)
+        {
+            const double close = iClose(m_symbol, m_timeframe, shift);
+            if(close <= 0.0)
+                return false;
+            if(sweep.bullish ? (close < sweep.referencePrice) : (close > sweep.referencePrice))
+                return false;
+        }
+        return true;
+    }
 
 protected:
     virtual void HandleNewBar() override { RefreshForNewBar(); }
@@ -32,7 +52,9 @@ public:
         CStrategyBase(name, 0),
         m_liquidityDetector(NULL),
         m_imbalanceDetector(NULL),
-        m_structureAnalyzer(NULL)
+        m_structureAnalyzer(NULL),
+        m_lastBuySweepTime(0),
+        m_lastSellSweepTime(0)
     {
         OverrideMinConfidence(0.50);
     }
@@ -101,6 +123,22 @@ public:
         }
 
         bool bullish = turtleSoup.bullish;
+
+        // The detector looks back four bars, so without this one sweep signals on up to four bars in a row.
+        if(g_strategyRules.turtleOneShotSweep)
+        {
+            if(turtleSoup.eventTime == (bullish ? m_lastBuySweepTime : m_lastSellSweepTime))
+            {
+                SetDecisionReasonTag("TURTLE_SWEEP_ALREADY_TAKEN");
+                return TRADE_SIGNAL_NONE;
+            }
+            if(!SweepStillRejected(turtleSoup))
+            {
+                SetDecisionReasonTag("TURTLE_SWEEP_FAILED");
+                return TRADE_SIGNAL_NONE;
+            }
+        }
+
         ENUM_TRADE_SIGNAL signal = bullish ? TRADE_SIGNAL_BUY : TRADE_SIGNAL_SELL;
 
         bool structureAligned = bullish ? m_structureAnalyzer.IsBullishStructure()
@@ -189,6 +227,7 @@ public:
         if(!ValidateWithRiskManager(request, "TURTLE-SOUP", confidence))
             return TRADE_SIGNAL_NONE;
 
+        if(bullish) m_lastBuySweepTime = turtleSoup.eventTime; else m_lastSellSweepTime = turtleSoup.eventTime;
         SetDecisionReasonTag(bullish ? "TURTLE_SIGNAL_BUY" : "TURTLE_SIGNAL_SELL");
         RecordSignal();
 

@@ -1526,6 +1526,7 @@ void WireAndValidateDependencies()
     // TradeExecutor: same rule - its Initialize() sets none of these deps.
     m_tradeExecutor.SetDependencies(tradeManager, riskManager, attributionMgr,
                                     positionManager, neuralRegistry);
+    m_tradeExecutor.SetFitLotToApprovedRisk(m_config.fitLotToApprovedRisk);
 
     // SetPositionManager takes a reference, so pass the sub-object directly.
     m_attributionManager.SetPositionManager(m_positionManager);
@@ -4557,6 +4558,92 @@ return allSuccess;
 bool GetSystemInitialized() const { return m_systemInitialized; }
 
 CTradeManager* GetTradeManager() { return GetPointer(m_tradeManager); }
+
+// Rebuilds the shared risk reservation of every unresolved journaled intent after a restart.
+// Call after ReplayAsyncTradeRequests() and before the timer starts. false means ownership is
+// incomplete, so the entry point must not start trading.
+bool RestoreAsyncRiskReservations()
+{
+    if(!m_systemInitialized || !m_unifiedRiskManager.IsInitialized())
+        return false;
+
+    SAsyncTradeRequest requests[];
+    bool replayComplete = false;
+    int requestCount = m_tradeManager.GetAsyncRecoverySnapshot(requests, replayComplete);
+    if(requestCount < 0 || !replayComplete)
+    {
+        Print("[ASYNC-RECOVERY] Snapshot or replay incomplete; new entries remain blocked");
+        return false;
+    }
+
+    int asyncScalpCount = 0;
+    for(int i = 0; i < requestCount; i++)
+    {
+        if(requests[i].executionSource == ASYNC_EXEC_ASYNC)
+            asyncScalpCount++;
+        else if(requests[i].executionSource != ASYNC_EXEC_SYNC ||
+                requests[i].reservationOwnerTag == "" || !requests[i].durableOwnership)
+        {
+            PrintFormat("[ASYNC-RECOVERY] Refusing invalid synchronous ownership | request=%s",
+                        requests[i].requestId);
+            return false;
+        }
+    }
+    if(asyncScalpCount > 0 && !m_scalpEngine.IsInitialized())
+    {
+        Print("[ASYNC-RECOVERY] Unresolved fast-scalp intents require an initialized scalp engine");
+        return false;
+    }
+
+    const long expectedMagic = (long)m_config.magicNumber + MAGIC_ENGINE_FAST_SCALP;
+    for(int i = 0; i < requestCount; i++)
+    {
+        bool fastScalpRequest = requests[i].executionSource == ASYNC_EXEC_ASYNC;
+        string reservationOwner = fastScalpRequest ? requests[i].idempotencyKey
+                                                   : requests[i].reservationOwnerTag;
+        if(requests[i].idempotencyKey == "" || reservationOwner == "" || requests[i].symbol == "" ||
+           (requests[i].orderType != ORDER_TYPE_BUY && requests[i].orderType != ORDER_TYPE_SELL) ||
+           (fastScalpRequest && (long)requests[i].magic != expectedMagic) ||
+           !(requests[i].lot > 0.0) || !MathIsValidNumber(requests[i].lot) ||
+           !(requests[i].price > 0.0) || !MathIsValidNumber(requests[i].price) ||
+           !(requests[i].sl > 0.0) || !MathIsValidNumber(requests[i].sl) ||
+           (fastScalpRequest && !(requests[i].tp > 0.0)) ||
+           !(requests[i].tp >= 0.0) || !MathIsValidNumber(requests[i].tp) ||
+           !(requests[i].riskReservedPct > 0.0) || !MathIsValidNumber(requests[i].riskReservedPct))
+        {
+            PrintFormat("[ASYNC-RECOVERY] Refusing incomplete or unsupported request | request=%s | magic=%I64u",
+                        requests[i].requestId, requests[i].magic);
+            return false;
+        }
+
+        STradeValidationRequest request;
+        request.symbol          = requests[i].symbol;
+        request.orderType       = requests[i].orderType;
+        request.lotSize         = requests[i].lot;
+        request.stopLossPips    = 0.0;
+        request.takeProfitPips  = 0.0;
+        request.strategy        = fastScalpRequest ? "FastScalp" : "Synchronous";
+        request.strategyRole    = fastScalpRequest ? "PRIMARY_ALPHA" : "UNKNOWN";
+        request.strategyCluster = fastScalpRequest ? "TREND_CLUSTER" : "UNKNOWN";
+        request.clusterCode     = fastScalpRequest ? "T" : "UNKNOWN";
+        request.requestTime     = requests[i].submitTime;
+
+        if(!m_unifiedRiskManager.RestoreVirtualPosition(reservationOwner,
+                                                         request,
+                                                         requests[i].riskReservedPct))
+        {
+            PrintFormat("[ASYNC-RECOVERY] Failed to restore shared reservation | request=%s",
+                        requests[i].requestId);
+            return false;
+        }
+    }
+
+    if(asyncScalpCount > 0)
+        m_scalpEngine.RestoreAsyncRiskReservationsNow();
+
+    PrintFormat("[ASYNC-RECOVERY] Restored %d shared risk reservation(s)", requestCount);
+    return true;
+}
 
 // Call after signal generation so per-symbol [AI-VOTE] heartbeat activity is tracked.
 void UpdateAIVoteActivity()

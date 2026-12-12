@@ -80,6 +80,7 @@ private:
     ENUM_ORDER_TYPE_FILLING m_orderFillMode; // Preferred broker fill policy
     ulong m_pendingExplicitMagic;            // Batch 152 (T-01): absolute magic for the next send (0 = derive base+offset)
     int m_minModifyIntervalSec;              // Minimum interval between routine stop updates
+    bool m_fitLotToApprovedRisk;             // Send one volume step less when stop risk drifted over the approval
     double m_maxEntrySpreadPoints;           // Hard quote-spread gate before market send
     double m_maxEntryDriftPoints;            // Hard drift gate between signal price and send price
     string m_symbolSpreadOverridesCsv;       // Batch 300e: `Symbol=Points` pairs widening the spread gate per symbol
@@ -239,6 +240,48 @@ private:
         m_lastExecutionReceipt.requestedVolume = requestedVolume;
     }
 
+    // Stop risk as a percent of the risk denominator; -1 when any input cannot be measured.
+    double MeasureStopRiskPercent(const string symbolName, const double volume,
+                                  const double executionPrice, const double stopLoss) const
+    {
+        double denominator = CRiskMath::GetRiskDenominator();
+        double tickValue = SymbolInfoDouble(symbolName, SYMBOL_TRADE_TICK_VALUE);
+        double tickSize = SymbolInfoDouble(symbolName, SYMBOL_TRADE_TICK_SIZE);
+        double stopDistance = MathAbs(executionPrice - stopLoss);
+        if(!MathIsValidNumber(denominator) || denominator <= 0.0 ||
+           !MathIsValidNumber(tickValue) || tickValue <= 0.0 ||
+           !MathIsValidNumber(tickSize) || tickSize <= 0.0 ||
+           !MathIsValidNumber(stopDistance) || stopDistance <= 0.0)
+            return -1.0;
+
+        double riskPercent = ((stopDistance / tickSize) * tickValue * volume / denominator) * 100.0;
+        return MathIsValidNumber(riskPercent) ? riskPercent : -1.0;
+    }
+
+    // The approved percent was measured when the candidate was sized. If it has drifted over by the time of
+    // the send, offer one volume step less; ValidateFinalExecution still decides, against the same ceiling.
+    double FitVolumeToApprovedRisk(const string symbolName, const double volume,
+                                   const double executionPrice, const double stopLoss,
+                                   const double approvedRiskPercent) const
+    {
+        double riskPercent = MeasureStopRiskPercent(symbolName, volume, executionPrice, stopLoss);
+        if(riskPercent < 0.0 || riskPercent <= approvedRiskPercent + 0.000001)
+            return volume;
+
+        double step = SymbolInfoDouble(symbolName, SYMBOL_VOLUME_STEP);
+        double minVolume = SymbolInfoDouble(symbolName, SYMBOL_VOLUME_MIN);
+        if(step <= 0.0 || minVolume <= 0.0)
+            return volume;
+
+        double reduced = NormalizeDouble(volume - step, 8);
+        if(reduced < minVolume - 1e-9)
+            return volume;
+
+        PrintFormat("[EXECUTION-LOT-FIT] %s | lot %.4f->%.4f | risk %.6f%% over approved %.6f%% by drift since sizing",
+                    symbolName, volume, reduced, riskPercent, approvedRiskPercent);
+        return reduced;
+    }
+
     bool ValidateExecutionPreflight(const string symbolName,
                                     const ENUM_ORDER_TYPE orderType,
                                     const double executionPrice,
@@ -279,6 +322,7 @@ public:
         m_useAsyncMode(false),
         m_orderFillMode(ORDER_FILLING_IOC),
         m_minModifyIntervalSec(5),
+        m_fitLotToApprovedRisk(false),
         m_maxEntrySpreadPoints(0.0),
         m_maxEntryDriftPoints(0.0),
         m_enableDynamicSlippage(true),
@@ -343,6 +387,7 @@ public:
     void SetOrderFillMode(const ENUM_ORDER_TYPE_FILLING mode) { m_orderFillMode = mode; m_trade.SetTypeFilling(m_orderFillMode); UpdatePerSymbolFillMode(m_orderFillMode); }
     void SetProtectiveModifyCooldownSeconds(const int seconds) { m_minModifyIntervalSec = MathMax(1, seconds); }
     void SetLogLevel(const int level) { m_logLevel = MathMax(0, MathMin(4, level)); }
+    void SetFitLotToApprovedRisk(const bool enable) { m_fitLotToApprovedRisk = enable; }
 
     void SetDynamicSlippageConfig(const bool enable, const double atrPercent, const uint minPoints,
                                    const uint maxMultiplier, const int atrPeriod)
@@ -1249,11 +1294,17 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
             break;
         }
 
+        // Fitted from the requested volume on every attempt, so retries never compound the reduction.
+        double sendVolume = m_fitLotToApprovedRisk
+                            ? FitVolumeToApprovedRisk(symbolName, volume, executionPrice, stopLoss, approvedRiskPercent)
+                            : volume;
+        m_lastExecutionReceipt.requestedVolume = sendVolume;
+
         string finalExecutionReason = "";
-        if(!ValidateFinalExecution(symbolName, orderType, volume, executionPrice,
+        if(!ValidateFinalExecution(symbolName, orderType, sendVolume, executionPrice,
                                    stopLoss, takeProfit, approvedRiskPercent, finalExecutionReason))
         {
-            ResetExecutionReceipt(symbolName, volume);
+            ResetExecutionReceipt(symbolName, sendVolume);
             m_lastExecutionReceipt.note = finalExecutionReason;
             PrintFormat("[EXECUTION-BLOCKED] %s | reason=%s", symbolName, finalExecutionReason);
             break;
@@ -1291,7 +1342,7 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
         m_pendingExplicitMagic = 0;
 
         string preparedKey = "";
-        if(!m_asyncExecutor.PrepareSynchronous(orderType, symbolName, volume, executionPrice,
+        if(!m_asyncExecutor.PrepareSynchronous(orderType, symbolName, sendVolume, executionPrice,
                                                stopLoss, takeProfit, shipMagic, brokerComment, intentId,
                                                reservationOwnerTag, approvedRiskPercent, preparedKey))
         {
@@ -1306,11 +1357,11 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
         ulong sendStartUs = GetMicrosecondCount();
         if(orderType == ORDER_TYPE_BUY)
         {
-            sendAccepted = symbolTrade.Buy(volume, symbolName, executionPrice, stopLoss, takeProfit, brokerComment);
+            sendAccepted = symbolTrade.Buy(sendVolume, symbolName, executionPrice, stopLoss, takeProfit, brokerComment);
         }
         else
         {
-            sendAccepted = symbolTrade.Sell(volume, symbolName, executionPrice, stopLoss, takeProfit, brokerComment);
+            sendAccepted = symbolTrade.Sell(sendVolume, symbolName, executionPrice, stopLoss, takeProfit, brokerComment);
         }
 
         MqlTradeResult tradeResult;
@@ -1373,7 +1424,7 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
                                              tradeResult.retcode,
                                              GetTradeErrorDescription(tradeResult.retcode),
                                              executionPrice);
-            LogTradeOperation("OPEN", symbolName, orderType, volume, false, failDetails);
+            LogTradeOperation("OPEN", symbolName, orderType, sendVolume, false, failDetails);
 
             uint retcode = tradeResult.retcode;
             lastRetcode = retcode;
@@ -1429,7 +1480,7 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
             {
                 PrintFormat("[PARTIAL-FILL] %s | requested=%.2f | filled=%.2f | retcode=%u | intent_id=%s",
                             symbolName,
-                            volume,
+                            sendVolume,
                             m_lastExecutionReceipt.filledVolume,
                             m_lastExecutionReceipt.retcode,
                             intentId == "" ? "UNTRACKED" : intentId);
@@ -1438,7 +1489,7 @@ bool CTradeManager::ExecuteMarketOrder(const string symbolName, const ENUM_ORDER
             PrintFormat("[EXECUTION-RECEIPT] %s | accepted=%s | requested=%.2f | filled=%.2f | price=%.5f | retcode=%u | retries=%d | order=%I64u | deal=%I64u | intent_id=%s",
                         symbolName,
                         m_lastExecutionReceipt.accepted ? "true" : "false",
-                        volume,
+                        sendVolume,
                         m_lastExecutionReceipt.filledVolume,
                         m_lastExecutionReceipt.averagePrice,
                         m_lastExecutionReceipt.retcode,
@@ -1524,14 +1575,8 @@ bool CTradeManager::ValidateFinalExecution(const string symbolName,
         return false;
     }
 
-    double denominator = CRiskMath::GetRiskDenominator();
-    double tickValue = SymbolInfoDouble(symbolName, SYMBOL_TRADE_TICK_VALUE);
-    double tickSize = SymbolInfoDouble(symbolName, SYMBOL_TRADE_TICK_SIZE);
-    double stopDistance = MathAbs(executionPrice - stopLoss);
-    if(!MathIsValidNumber(denominator) || denominator <= 0.0 ||
-       !MathIsValidNumber(tickValue) || tickValue <= 0.0 ||
-       !MathIsValidNumber(tickSize) || tickSize <= 0.0 ||
-       !MathIsValidNumber(stopDistance) || stopDistance <= 0.0 ||
+    double actualRiskPercent = MeasureStopRiskPercent(symbolName, volume, executionPrice, stopLoss);
+    if(actualRiskPercent < 0.0 ||
        (orderType == ORDER_TYPE_BUY && stopLoss >= executionPrice) ||
        (orderType == ORDER_TYPE_SELL && stopLoss <= executionPrice))
     {
@@ -1539,8 +1584,7 @@ bool CTradeManager::ValidateFinalExecution(const string symbolName,
         return false;
     }
 
-    double actualRiskPercent = ((stopDistance / tickSize) * tickValue * volume / denominator) * 100.0;
-    if(!MathIsValidNumber(actualRiskPercent) || actualRiskPercent > approvedRiskPercent + 0.000001)
+    if(actualRiskPercent > approvedRiskPercent + 0.000001)
     {
         reason = StringFormat("Repriced stop risk %.6f%% exceeds approved %.6f%%",
                               actualRiskPercent, approvedRiskPercent);
@@ -1975,13 +2019,15 @@ bool CTradeManager::OpenPosition(const string symbol,
         // ticket; storing dealTicket made PositionSelectByTicket always fail (BE/trailing dead).
         // Journal the volume that actually FILLED: a DONE_PARTIAL otherwise records a size that does not exist,
         // and reconciliation (orphan detection, attribution) works from it.
-        double journalVolume = normalizedVolume;
+        // The send may carry one step less than requested (SetFitLotToApprovedRisk).
+        double journalVolume = (m_lastExecutionReceipt.requestedVolume > 0.0)
+                               ? m_lastExecutionReceipt.requestedVolume : normalizedVolume;
         if(m_lastExecutionReceipt.partialFill && m_lastExecutionReceipt.filledVolume > 0.0 &&
-           m_lastExecutionReceipt.filledVolume < normalizedVolume)
+           m_lastExecutionReceipt.filledVolume < journalVolume)
         {
-            journalVolume = m_lastExecutionReceipt.filledVolume;
             PrintFormat("[PARTIAL-FILL-LEDGER] %s | requested=%.2f filled=%.2f | ledger records the filled volume; the remainder is NOT re-sent by design (a second send would open a separate position)",
-                        symbol, normalizedVolume, journalVolume);
+                        symbol, journalVolume, m_lastExecutionReceipt.filledVolume);
+            journalVolume = m_lastExecutionReceipt.filledVolume;
         }
 
         // Fall back to the order ticket from the instance that actually sent: m_trade.ResultOrder() is the unused
